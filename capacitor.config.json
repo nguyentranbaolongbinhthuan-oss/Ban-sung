@@ -2,7 +2,6 @@
   "appId": "com.tenban.fps",
   "appName": "FPS Hero",
   "webDir": "www",
-  "bundledWebRuntime": false,
   "server": {
     "androidScheme": "https"
   },

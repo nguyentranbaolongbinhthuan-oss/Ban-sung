@@ -69,3 +69,12 @@ test('all four heroes exist with distinct roles', () => {
 test('multiplayer mode is disabled via MULTIPLAYER_ENABLED flag', () => {
   assert.match(html, /const MULTIPLAYER_ENABLED = false;/);
 });
+
+test('GitHub Actions APK workflow exists with Android manifest patching', () => {
+  const wf = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/build-apk.yml'), 'utf-8');
+  assert.ok(wf.includes('assembleDebug'));
+  assert.ok(wf.includes('POST_NOTIFICATIONS'));
+  assert.ok(wf.includes('sensorLandscape'));
+  assert.ok(wf.includes('actions/upload-artifact@v4'));
+  assert.ok(wf.includes('www/index.html'));
+});

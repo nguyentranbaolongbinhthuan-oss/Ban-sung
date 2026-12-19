@@ -1,0 +1,91 @@
+name: Build Android APK (FPS Hero)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cài đặt Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cài đặt Android SDK & Gradle
+        uses: android-actions/setup-android@v3
+
+      - name: Đóng gói www/index.html với Capacitor 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/fps-hero-cap"
+          rm -rf "$BUILD_DIR"
+          mkdir -p "$BUILD_DIR/www"
+          cp www/index.html "$BUILD_DIR/www/index.html"
+          cp capacitor.config.json "$BUILD_DIR/capacitor.config.json"
+
+          cd "$BUILD_DIR"
+          npm init -y
+          npm install --no-audit --no-fund \
+            @capacitor/core@6 \
+            @capacitor/cli@6 \
+            @capacitor/android@6 \
+            @capacitor/local-notifications@6 \
+            @capacitor/app@6 \
+            @capacitor/screen-orientation@6 \
+            @capacitor/status-bar@6
+
+          npx cap add android
+
+          # Bổ sung quyền thông báo và khóa màn hình ngang vào AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+
+          for perm in (
+              '<uses-permission android:name="android.permission.INTERNET" />',
+              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+          ):
+              if perm not in text:
+                  text = text.replace("</manifest>", f"    {perm}\n</manifest>")
+
+          if 'android:screenOrientation=' not in text:
+              text = re.sub(
+                  r'(<activity\b[^>]*android:name="\.MainActivity")',
+                  r'\1\n            android:screenOrientation="sensorLandscape"',
+                  text,
+                  count=1,
+              )
+
+          manifest_path.write_text(text, encoding="utf-8")
+          PY
+
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/FPS-Hero-debug.apk"
+
+      - name: Tải file APK lên Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FPS-Hero-APK
+          path: FPS-Hero-debug.apk
+          retention-days: 30
