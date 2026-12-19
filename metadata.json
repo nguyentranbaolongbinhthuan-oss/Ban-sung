@@ -1,0 +1,6 @@
+{
+  "name": "FPS Hero - Đấu Trường Chiến Thuật",
+  "description": "Game bắn súng góc nhìn thứ nhất (FPS) phong cách Hero Shooter 3D chạy đơn file HTML với chế độ bot, multiplayer qua Firebase và tối ưu cho Android Capacitor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

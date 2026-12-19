@@ -1,0 +1,3660 @@
+<!doctype html>
+<html lang="vi">
+<!--
+================================================================================
+HƯỚNG DẪN CẤU HÌNH VÀ ĐÓNG GÓI ANDROID APK (CAPACITOR)
+================================================================================
+
+1. DÁN CẤU HÌNH FIREBASE:
+   - Vào Firebase Console -> Project Settings -> Your apps -> Web app.
+   - Sao chép firebaseConfig và dán vào biến `FIREBASE_CONFIG` ở đầu thẻ <script> bên dưới.
+   - Kích hoạt Realtime Database trong Firebase Console.
+   - Nếu để trống `FIREBASE_CONFIG`, game vẫn chạy chế độ chơi đơn với bot và hiện
+     thông báo: "Chưa cấu hình Firebase, chỉ chơi đơn".
+
+2. DÁN QUY TẮC BẢO MẬT (REALTIME DATABASE RULES) VÀO FIREBASE CONSOLE:
+   {
+     "rules": {
+       "rooms": {
+         "$code": {
+           ".read": true,
+           ".write": true,
+           "players": {
+             "$pid": {
+               ".validate": "newData.hasChildren(['name', 'hp']) || !newData.exists()"
+             }
+           }
+         }
+       }
+     }
+   }
+
+3. CÁC QUYỀN ANDROID CẦN CÓ (android/app/src/main/AndroidManifest.xml):
+   <uses-permission android:name="android.permission.INTERNET" />
+   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+4. KHÓA MÀN HÌNH NGANG (android/app/src/main/AndroidManifest.xml):
+   Trong thẻ <activity android:name=".MainActivity" ...> thêm:
+   android:screenOrientation="sensorLandscape"
+   android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+
+5. ĐÓNG GÓI VỚI CAPACITOR:
+   npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/local-notifications @capacitor/app @capacitor/screen-orientation @capacitor/status-bar
+   npx cap add android
+   npx cap sync android
+   npx cap open android
+================================================================================
+-->
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>FPS Hero - Đấu Trường Chiến Thuật</title>
+  <meta name="description" content="Game bắn súng góc nhìn thứ nhất (FPS) phong cách Hero Shooter 3D tối ưu cho Android." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: rgba(11, 18, 32, 0.94);
+      --panel-soft: rgba(15, 25, 44, 0.88);
+      --border: rgba(0, 240, 255, 0.28);
+      --border-hot: rgba(255, 107, 43, 0.55);
+      --cyan: #00f0ff;
+      --orange: #ff6b2b;
+      --green: #22f59d;
+      --red: #ff3b5c;
+      --gold: #ffd166;
+      --text: #eef6ff;
+      --muted: #8ea5c4;
+      --safe-l: max(16px, env(safe-area-inset-left));
+      --safe-r: max(16px, env(safe-area-inset-right));
+      --safe-t: max(16px, env(safe-area-inset-top));
+      --safe-b: max(16px, env(safe-area-inset-bottom));
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      touch-action: none;
+    }
+
+    /* Canvas WebGL toàn màn hình */
+    #game-wrap {
+      position: fixed;
+      inset: 0;
+      background: #0a1020;
+      z-index: 1;
+    }
+    #game-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+    }
+
+    /* Lớp phủ UI (không dùng backdrop-filter trên WebGL để giữ FPS cao) */
+    .screen {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+      background: rgba(6, 10, 18, 0.72);
+      overflow-y: auto;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .screen.active {
+      display: flex;
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .screen.transparent-bg {
+      background: linear-gradient(90deg, rgba(6, 10, 18, 0.90) 0%, rgba(6, 10, 18, 0.52) 48%, rgba(6, 10, 18, 0.14) 100%);
+      align-items: flex-start;
+      justify-content: center;
+      padding-left: max(28px, env(safe-area-inset-left));
+    }
+    /* Tùy chọn hiệu ứng mờ nền (chỉ áp dụng cho modal menu khi người dùng bật) */
+    body.use-blur .screen.blur-ok {
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+
+    /* Nút bấm chung */
+    button {
+      font-family: inherit;
+      color: var(--text);
+      background: rgba(18, 30, 52, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      transition: transform 0.12s ease, opacity 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+      touch-action: manipulation;
+    }
+    button:hover:not(:disabled) {
+      border-color: var(--cyan);
+      background: rgba(20, 44, 72, 0.96);
+    }
+    button:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.btn-primary {
+      background: var(--cyan);
+      color: #041018;
+      border-color: var(--cyan);
+      font-weight: 800;
+    }
+    button.btn-primary:hover:not(:disabled) {
+      background: #4ef5ff;
+    }
+    button.btn-orange {
+      background: var(--orange);
+      color: #160902;
+      border-color: var(--orange);
+      font-weight: 800;
+    }
+    button.btn-orange:hover:not(:disabled) {
+      background: #ff8652;
+    }
+    button.btn-danger {
+      background: rgba(255, 59, 92, 0.18);
+      border-color: var(--red);
+      color: #ffd5dc;
+    }
+    button.btn-ghost {
+      background: transparent;
+      border-color: rgba(142, 165, 196, 0.35);
+      color: var(--muted);
+    }
+
+    input[type="text"], input[type="range"], select {
+      font-family: inherit;
+    }
+    input[type="text"], select {
+      background: rgba(7, 13, 25, 0.95);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 14px;
+      outline: none;
+      width: 100%;
+    }
+    input[type="text"]:focus, select:focus {
+      border-color: var(--cyan);
+    }
+
+    /* Hộp panel */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      width: min(820px, 94vw);
+      max-height: 92vh;
+      overflow-y: auto;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+    }
+    .card.narrow {
+      width: min(460px, 92vw);
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(0, 240, 255, 0.16);
+    }
+    .card-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    .subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      margin: 4px 0 0;
+    }
+    .notice-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      border-radius: 6px;
+      background: rgba(255, 107, 43, 0.16);
+      border: 1px solid rgba(255, 107, 43, 0.5);
+      color: #ffd0b8;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .notice-bar.show { display: flex; }
+    .notice-bar.info {
+      background: rgba(0, 240, 255, 0.12);
+      border-color: rgba(0, 240, 255, 0.45);
+      color: #c2fbff;
+    }
+
+    /* Menu chính */
+    .menu-stack {
+      max-width: 390px;
+      width: 100%;
+    }
+    .title-svg {
+      width: 100%;
+      max-width: 380px;
+      height: auto;
+      display: block;
+      margin-bottom: 18px;
+    }
+    .menu-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: min(290px, 100%);
+    }
+    .menu-actions button {
+      padding: 13px 20px;
+      font-size: 15px;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .menu-hint {
+      position: fixed;
+      left: max(24px, env(safe-area-inset-left));
+      right: max(24px, env(safe-area-inset-right));
+      bottom: max(14px, env(safe-area-inset-bottom));
+      font-size: 12px;
+      color: rgba(210, 228, 250, 0.72);
+      letter-spacing: 0.03em;
+      pointer-events: none;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+    }
+
+    /* Lưới chọn Hero */
+    .hero-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .hero-card {
+      background: rgba(12, 22, 40, 0.9);
+      border: 1px solid rgba(142, 165, 196, 0.28);
+      border-radius: 8px;
+      padding: 12px;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: transform 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+    }
+    .hero-card:hover { border-color: var(--cyan); }
+    .hero-card.selected {
+      border-color: var(--cyan);
+      background: rgba(0, 240, 255, 0.11);
+      box-shadow: inset 0 0 0 1px var(--cyan);
+    }
+    .hero-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .hero-name { font-size: 15px; font-weight: 800; color: var(--text); }
+    .hero-role { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--orange); letter-spacing: 0.05em; }
+    .hero-stat { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+    .hero-stat b { color: var(--text); font-variant-numeric: tabular-nums; }
+    .hero-skills { font-size: 11px; color: #b7cce6; line-height: 1.35; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 6px; margin-top: 2px; }
+    .team-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .team-btns { display: flex; gap: 8px; }
+    .team-btns button.active-blue { background: rgba(0, 240, 255, 0.2); border-color: var(--cyan); color: #d8fcff; }
+    .team-btns button.active-orange { background: rgba(255, 107, 43, 0.22); border-color: var(--orange); color: #ffe0d1; }
+
+    /* Lobby */
+    .room-code-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(5, 10, 20, 0.9);
+      border: 1px solid var(--cyan);
+      border-radius: 8px;
+      padding: 8px 14px;
+    }
+    .room-code-val {
+      font-size: 24px;
+      font-weight: 900;
+      letter-spacing: 0.18em;
+      color: var(--cyan);
+      font-variant-numeric: tabular-nums;
+    }
+    .lobby-teams {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 12px 0;
+    }
+    .lobby-col {
+      background: rgba(8, 14, 28, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 8px;
+      padding: 10px;
+      min-height: 110px;
+    }
+    .lobby-col.blue { border-top: 3px solid var(--cyan); }
+    .lobby-col.orange { border-top: 3px solid var(--orange); }
+    .lobby-col h4 { margin: 0 0 8px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+    .lobby-player {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      padding: 5px 8px;
+      margin-bottom: 5px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    /* Cài đặt */
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .setting-group {
+      background: rgba(8, 14, 28, 0.78);
+      border: 1px solid rgba(142, 165, 196, 0.2);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .setting-group h4 {
+      margin: 0 0 8px;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--orange);
+    }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .setting-row:last-child { margin-bottom: 0; }
+    .setting-row input[type="range"] { width: 120px; accent-color: var(--cyan); }
+    .toggle {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .toggle input { width: 16px; height: 16px; accent-color: var(--cyan); cursor: pointer; }
+
+    /* ================= HUD TRONG TRẬN ================= */
+    #hud {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      display: none;
+    }
+    #hud.active { display: block; }
+
+    /* Bảng tỉ số trên cùng */
+    .hud-top {
+      position: fixed;
+      top: var(--safe-t);
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(6, 12, 24, 0.8);
+      border: 1px solid rgba(0, 240, 255, 0.28);
+      border-radius: 8px;
+      padding: 6px 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .score-team { font-size: 20px; font-weight: 900; min-width: 28px; text-align: center; }
+    .score-blue { color: var(--cyan); }
+    .score-orange { color: var(--orange); }
+    .hud-timer {
+      font-size: 14px;
+      font-weight: 800;
+      padding: 2px 10px;
+      border-left: 1px solid rgba(255,255,255,0.16);
+      border-right: 1px solid rgba(255,255,255,0.16);
+      color: var(--text);
+    }
+
+    /* FPS góc trên trái */
+    #fps-box {
+      position: fixed;
+      top: var(--safe-t);
+      left: var(--safe-l);
+      background: rgba(6, 12, 24, 0.78);
+      border: 1px solid rgba(0, 240, 255, 0.25);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--green);
+      display: none;
+    }
+    #fps-box.show { display: block; }
+
+    /* Cụm nút tiện ích góc trên phải */
+    .hud-util {
+      position: fixed;
+      top: var(--safe-t);
+      right: var(--safe-r);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: auto;
+    }
+    .hud-icon-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      background: rgba(6, 12, 24, 0.8);
+      border-color: rgba(142, 165, 196, 0.35);
+    }
+
+    /* Minimap 2D */
+    #minimap-wrap {
+      position: fixed;
+      top: calc(var(--safe-t) + 42px);
+      right: var(--safe-r);
+      width: 108px;
+      height: 108px;
+      border: 1px solid rgba(0, 240, 255, 0.42);
+      border-radius: 8px;
+      background: rgba(6, 12, 24, 0.78);
+      overflow: hidden;
+    }
+    #minimap { width: 100%; height: 100%; display: block; }
+
+    /* Killfeed */
+    #killfeed {
+      position: fixed;
+      top: calc(var(--safe-t) + 158px);
+      right: var(--safe-r);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      align-items: flex-end;
+      width: 230px;
+    }
+    .kf-item {
+      background: rgba(6, 12, 24, 0.76);
+      border-right: 3px solid var(--cyan);
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      opacity: 0;
+      transform: translateX(10px);
+      transition: opacity 0.16s ease, transform 0.16s ease;
+    }
+    .kf-item.show { opacity: 1; transform: translateX(0); }
+
+    /* Crosshair & Hitmarker */
+    #crosshair {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: 2px;
+      height: 2px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .ch-line {
+      position: absolute;
+      background: rgba(235, 252, 255, 0.94);
+      box-shadow: 0 0 2px #000;
+      transition: transform 0.08s ease, opacity 0.1s ease;
+    }
+    .ch-t { width: 2px; height: 9px; left: -1px; bottom: 5px; }
+    .ch-b { width: 2px; height: 9px; left: -1px; top: 5px; }
+    .ch-l { width: 9px; height: 2px; top: -1px; right: 5px; }
+    .ch-r { width: 9px; height: 2px; top: -1px; left: 5px; }
+    .ch-dot { width: 3px; height: 3px; left: -1.5px; top: -1.5px; border-radius: 50%; background: var(--cyan); position: absolute; }
+    #hitmarker {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: 24px;
+      height: 24px;
+      transform: translate(-50%, -50%) scale(0.7);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.08s ease, transform 0.08s ease;
+    }
+    #hitmarker.show { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
+    #hitmarker.head { filter: none; }
+    #hitmarker line { stroke: #ffffff; stroke-width: 2.5; }
+    #hitmarker.head line { stroke: var(--orange); }
+
+    /* Viền phạm vi ngắm Sniper */
+    #ads-scope {
+      position: fixed;
+      inset: 0;
+      display: none;
+      pointer-events: none;
+      background: radial-gradient(circle at 50% 50%, transparent 0%, transparent 25%, rgba(0, 0, 0, 0.92) 34%);
+    }
+    #ads-scope.show { display: block; }
+    #ads-scope::before, #ads-scope::after {
+      content: "";
+      position: absolute;
+      background: rgba(0, 240, 255, 0.55);
+    }
+    #ads-scope::before { left: 50%; top: 0; width: 1px; height: 100%; }
+    #ads-scope::after { top: 50%; left: 0; width: 100%; height: 1px; }
+
+    /* Vignette sát thương / máu thấp */
+    #hurt-vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(circle at 50% 50%, transparent 45%, rgba(255, 35, 65, 0.55) 100%);
+      transition: opacity 0.14s ease;
+    }
+
+    /* Thanh Máu / Giáp / Đạn / Kỹ năng dưới cùng */
+    .hud-bottom-left {
+      position: fixed;
+      bottom: var(--safe-b);
+      left: var(--safe-l);
+      width: 210px;
+      background: rgba(6, 12, 24, 0.8);
+      border: 1px solid rgba(0, 240, 255, 0.25);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .bar-row { display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+    .bar-track { height: 9px; background: rgba(255, 255, 255, 0.12); border-radius: 4px; overflow: hidden; margin-bottom: 6px; position: relative; }
+    .bar-track:last-child { margin-bottom: 0; }
+    .bar-fill { height: 100%; width: 100%; transform-origin: left center; transition: transform 0.1s ease; }
+    .bar-ghost { position: absolute; inset: 0; background: rgba(255, 255, 255, 0.45); transform-origin: left center; transition: transform 0.35s ease; }
+    .bar-hp { background: var(--green); }
+    .bar-shield { background: var(--cyan); }
+    .bar-ult { background: var(--orange); }
+
+    .hud-bottom-right {
+      position: fixed;
+      bottom: var(--safe-b);
+      right: var(--safe-r);
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+    }
+    .ammo-box {
+      background: rgba(6, 12, 24, 0.8);
+      border: 1px solid rgba(255, 107, 43, 0.35);
+      border-radius: 8px;
+      padding: 6px 12px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      min-width: 92px;
+    }
+    .ammo-cur { font-size: 26px; font-weight: 900; line-height: 1; color: var(--text); }
+    .ammo-max { font-size: 12px; color: var(--muted); font-weight: 700; }
+    .hero-tag { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan); margin-top: 2px; font-weight: 800; }
+
+    /* Kỹ năng vòng tròn trên PC */
+    .pc-skills {
+      display: flex;
+      gap: 8px;
+    }
+    .skill-ring {
+      position: relative;
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      background: rgba(6, 12, 24, 0.85);
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 900;
+    }
+    .skill-ring svg { position: absolute; inset: -1px; width: 50px; height: 50px; transform: rotate(-90deg); }
+    .skill-ring .sk-cd { font-size: 10px; color: var(--gold); position: absolute; bottom: 5px; font-variant-numeric: tabular-nums; }
+    .skill-ring.ready { border-color: var(--cyan); }
+    .skill-ring.ult.ready { border-color: var(--orange); box-shadow: 0 0 12px rgba(255, 107, 43, 0.5); }
+
+    /* Số sát thương nổi (Object pool) */
+    #dmg-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    .dmg-num {
+      position: fixed;
+      left: 0;
+      top: 0;
+      font-size: 15px;
+      font-weight: 900;
+      color: #fff;
+      text-shadow: 0 1px 3px #000, 0 0 2px #000;
+      opacity: 0;
+      will-change: transform, opacity;
+      font-variant-numeric: tabular-nums;
+    }
+    .dmg-num.head { color: var(--orange); font-size: 19px; }
+    .dmg-num.heal { color: var(--green); }
+
+    /* Thông báo nổi / trạng thái kết nối */
+    #toast {
+      position: fixed;
+      top: calc(var(--safe-t) + 52px);
+      left: 50%;
+      transform: translateX(-50%) translateY(-10px);
+      background: rgba(8, 16, 30, 0.94);
+      border: 1px solid var(--orange);
+      color: #ffe2d4;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 700;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 60;
+      transition: opacity 0.16s ease, transform 0.16s ease;
+    }
+    #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Overlay hồi sinh */
+    #respawn-overlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      background: rgba(20, 4, 8, 0.45);
+      pointer-events: none;
+      z-index: 14;
+    }
+    #respawn-overlay.show { display: flex; }
+    #respawn-sec { font-size: 46px; font-weight: 900; color: var(--orange); font-variant-numeric: tabular-nums; }
+
+    /* Bảng điểm (Tab) */
+    #scoreboard {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(5, 9, 18, 0.72);
+      z-index: 18;
+      pointer-events: none;
+    }
+    #scoreboard.show { display: flex; }
+    .sb-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .sb-table th, .sb-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .sb-table th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+
+    /* Gợi ý Pointer Lock trên PC */
+    #lock-hint {
+      position: fixed;
+      bottom: calc(var(--safe-b) + 66px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(6, 12, 24, 0.78);
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      border-radius: 6px;
+      padding: 4px 12px;
+      font-size: 11px;
+      color: #d6ecff;
+      display: none;
+      pointer-events: none;
+    }
+    #lock-hint.show { display: block; }
+
+    /* ================= ĐIỀU KHIỂN CẢM ỨNG ================= */
+    #touch-controls {
+      position: fixed;
+      inset: 0;
+      display: none;
+      pointer-events: none;
+      z-index: 12;
+    }
+    body.touch-mode #touch-controls.active { display: block; }
+    body.touch-mode .hud-bottom-left { bottom: auto; top: calc(var(--safe-t) + 42px); left: var(--safe-l); width: 156px; padding: 6px 8px; }
+    body.touch-mode .hud-bottom-right { bottom: auto; top: calc(var(--safe-t) + 42px); left: calc(var(--safe-l) + 164px); right: auto; }
+    body.touch-mode #lock-hint { display: none !important; }
+    body.touch-mode .pc-skills { display: none; }
+    body.touch-mode .ammo-box { min-width: 82px; padding: 5px 8px; text-align: left; }
+    body.touch-mode .ammo-cur { font-size: 20px; }
+    body.touch-mode #minimap-wrap { width: 84px; height: 84px; }
+    body.touch-mode #killfeed { top: calc(var(--safe-t) + 132px); width: 170px; }
+
+    #look-zone {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 56%;
+      height: 100%;
+      pointer-events: auto;
+    }
+    #joy-zone {
+      position: fixed;
+      left: var(--safe-l);
+      bottom: var(--safe-b);
+      width: 148px;
+      height: 148px;
+      border-radius: 50%;
+      background: rgba(10, 20, 36, 0.42);
+      border: 2px solid rgba(0, 240, 255, 0.35);
+      pointer-events: auto;
+    }
+    #joy-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 54px;
+      height: 54px;
+      margin: -27px 0 0 -27px;
+      border-radius: 50%;
+      background: rgba(0, 240, 255, 0.5);
+      border: 2px solid var(--cyan);
+      pointer-events: none;
+    }
+    .t-btn {
+      position: fixed;
+      border-radius: 50%;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      font-weight: 900;
+      pointer-events: auto;
+      background: rgba(8, 18, 34, 0.65);
+      border: 2px solid rgba(0, 240, 255, 0.45);
+      color: var(--text);
+      font-size: 12px;
+      touch-action: none;
+    }
+    .t-btn.pressed { transform: scale(0.92); background: rgba(0, 240, 255, 0.35); }
+    /* Nút Chạy và Ngồi nhỏ gần joystick, cách mép >= 16px */
+    #btn-sprint { left: calc(var(--safe-l) + 156px); bottom: calc(var(--safe-b) + 74px); width: 46px; height: 46px; font-size: 10px; }
+    #btn-crouch { left: calc(var(--safe-l) + 156px); bottom: calc(var(--safe-b) + 12px); width: 46px; height: 46px; font-size: 10px; }
+    /* Cụm nút bên phải: Bắn lớn nhất */
+    #btn-fire { right: var(--safe-r); bottom: var(--safe-b); width: 84px; height: 84px; font-size: 15px; background: rgba(255, 107, 43, 0.42); border-color: var(--orange); }
+    #btn-ads { right: calc(var(--safe-r) + 96px); bottom: calc(var(--safe-b) + 6px); width: 54px; height: 54px; font-size: 11px; }
+    #btn-jump { right: calc(var(--safe-r) + 6px); bottom: calc(var(--safe-b) + 96px); width: 54px; height: 54px; font-size: 11px; }
+    #btn-reload { right: calc(var(--safe-r) + 94px); bottom: calc(var(--safe-b) + 72px); width: 48px; height: 48px; font-size: 10px; }
+    #btn-q { right: calc(var(--safe-r) + 160px); bottom: calc(var(--safe-b) + 12px); width: 50px; height: 50px; font-size: 11px; }
+    #btn-e { right: calc(var(--safe-r) + 154px); bottom: calc(var(--safe-b) + 72px); width: 50px; height: 50px; font-size: 11px; }
+    #btn-ult { right: calc(var(--safe-r) + 72px); bottom: calc(var(--safe-b) + 132px); width: 54px; height: 54px; font-size: 11px; border-color: var(--orange); }
+
+    /* Gợi ý xoay ngang trên điện thoại dọc */
+    #rotate-warn {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: #070b14;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      flex-direction: column;
+      gap: 10px;
+    }
+    @media (max-width: 600px) and (orientation: portrait) {
+      body.playing-portrait #rotate-warn { display: flex; }
+    }
+    @media (max-width: 780px) {
+      .hero-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .settings-grid { grid-template-columns: 1fr; }
+      .lobby-teams { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body data-state="title">
+  <!-- Nền 3D WebGL -->
+  <div id="game-wrap" data-testid="game-viewport">
+    <canvas id="game-canvas" data-testid="game-canvas"></canvas>
+  </div>
+
+  <!-- Thông báo xoay ngang -->
+  <div id="rotate-warn">
+    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#00f0ff" stroke-width="2"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M9 12h6M13 9l3 3-3 3"/></svg>
+    <div style="font-size:18px;font-weight:800;">Vui lòng xoay ngang màn hình</div>
+    <div style="font-size:13px;color:#8ea5c4;">Trò chơi được tối ưu cho chế độ ngang (landscape).</div>
+  </div>
+
+  <!-- Màn hình giải thích quyền thông báo lần đầu -->
+  <div id="screen-notif" class="screen blur-ok" role="dialog" aria-modal="true" aria-label="Quyền thông báo">
+    <div class="card narrow" style="text-align:center;">
+      <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#00f0ff" stroke-width="1.8" style="margin:0 auto 10px;">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+        <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+      </svg>
+      <h2 class="card-title" style="justify-content:center;margin-bottom:8px;">Bật thông báo trận đấu</h2>
+      <p style="font-size:14px;line-height:1.5;color:#cfe2fa;margin:0 0 18px;">
+        Cho phép thông báo để nhận báo khi bạn bè vào phòng và khi trận bắt đầu.
+      </p>
+      <div style="display:flex;gap:10px;justify-content:center;">
+        <button id="btn-notif-allow" class="btn-primary">Cho phép thông báo</button>
+        <button id="btn-notif-skip" class="btn-ghost">Để sau</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MENU CHÍNH -->
+  <div id="screen-menu" class="screen transparent-bg active">
+    <div class="menu-stack">
+      <svg class="title-svg" viewBox="0 0 380 96" role="img" aria-label="FPS HERO - Đấu Trường Chiến Thuật">
+        <rect x="0" y="6" width="6" height="82" fill="#00f0ff"/>
+        <rect x="10" y="6" width="3" height="36" fill="#ff6b2b"/>
+        <text x="24" y="54" fill="#eef6ff" font-size="48" font-weight="900" letter-spacing="4" font-family="system-ui, sans-serif">FPS HERO</text>
+        <polygon points="24,66 250,66 260,72 24,72" fill="#00f0ff"/>
+        <polygon points="266,66 340,66 334,72 266,72" fill="#ff6b2b"/>
+        <text x="24" y="88" fill="#8ea5c4" font-size="12" font-weight="700" letter-spacing="3.5" font-family="system-ui, sans-serif">ĐẤU TRƯỜNG CHIẾN THUẬT 4V4</text>
+      </svg>
+
+      <div id="menu-firebase-notice" class="notice-bar">Chưa cấu hình Firebase, chỉ chơi đơn</div>
+
+      <div class="menu-actions">
+        <button id="btn-solo" class="btn-primary" data-start="true">
+          <span>CHƠI ĐƠN (BOT)</span><span>→</span>
+        </button>
+        <button id="btn-multi" class="btn-orange">
+          <span>NHIỀU NGƯỜI</span><span>MÃ PHÒNG</span>
+        </button>
+        <button id="btn-settings">
+          <span>CÀI ĐẶT</span><span>⚙</span>
+        </button>
+      </div>
+    </div>
+    <div class="menu-hint">WASD Di chuyển · Shift Chạy · Ctrl Ngồi · Space Nhảy · Chuột Ngắm/Bắn · R Nạp · Q/E Kỹ năng · F Ult · Tab Bảng điểm</div>
+  </div>
+
+  <!-- CHỌN HERO -->
+  <div id="screen-hero" class="screen blur-ok">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Chọn Hero chiến đấu</h2>
+          <p class="subtitle" id="hero-mode-label">Chế độ: Chơi đơn với Bot (Team Deathmatch · 30 hạ gục / 5 phút)</p>
+        </div>
+        <button id="btn-hero-back" class="btn-ghost">← Quay lại</button>
+      </div>
+      <div id="hero-grid" class="hero-grid"></div>
+      <div class="team-row">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:12px;color:var(--muted);font-weight:700;">CHỌN ĐỘI:</span>
+          <div class="team-btns">
+            <button id="btn-team-blue" class="active-blue">Đội Xanh (Cyan)</button>
+            <button id="btn-team-orange">Đội Cam</button>
+          </div>
+        </div>
+        <button id="btn-hero-confirm" class="btn-primary">VÀO TRẬN →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- NHIỀU NGƯỜI: TẠO / VÀO PHÒNG -->
+  <div id="screen-multi" class="screen blur-ok">
+    <div class="card narrow">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Nhiều người chơi</h2>
+          <p class="subtitle">Tạo hoặc nhập mã phòng 6 ký tự (tối đa 8 người)</p>
+        </div>
+        <button id="btn-multi-back" class="btn-ghost">← Menu</button>
+      </div>
+      <div id="multi-firebase-notice" class="notice-bar">Chưa cấu hình Firebase, chỉ chơi đơn</div>
+      <div style="margin-bottom:12px;">
+        <label for="inp-player-name" style="display:block;font-size:12px;color:var(--muted);margin-bottom:5px;font-weight:700;">TÊN NGƯỜI CHƠI</label>
+        <input id="inp-player-name" type="text" maxlength="16" placeholder="Nhập tên của bạn..." />
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:14px;">
+        <button id="btn-create-room" class="btn-primary" style="flex:1;">Tạo phòng mới</button>
+      </div>
+      <div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:12px;">
+        <label for="inp-room-code" style="display:block;font-size:12px;color:var(--muted);margin-bottom:5px;font-weight:700;">VÀO BẰNG MÃ PHÒNG</label>
+        <div style="display:flex;gap:8px;">
+          <input id="inp-room-code" type="text" maxlength="6" placeholder="VD: AB2C9K" style="text-transform:uppercase;letter-spacing:0.15em;font-weight:800;" />
+          <button id="btn-join-room" class="btn-orange" style="white-space:nowrap;">Vào phòng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOBBY PHÒNG CHỜ -->
+  <div id="screen-lobby" class="screen blur-ok">
+    <div class="card">
+      <div class="card-header">
+        <div class="room-code-box">
+          <span style="font-size:11px;color:var(--muted);font-weight:700;">MÃ PHÒNG</span>
+          <span id="lobby-code" class="room-code-val">------</span>
+          <button id="btn-copy-link" style="padding:6px 10px;font-size:12px;">Sao chép link mời</button>
+        </div>
+        <button id="btn-lobby-leave" class="btn-danger">Rời phòng</button>
+      </div>
+      <div id="lobby-status" class="notice-bar info show">Đang chờ người chơi... (0/8)</div>
+      <div class="lobby-teams">
+        <div class="lobby-col blue">
+          <h4 style="color:var(--cyan);">Đội Xanh</h4>
+          <div id="lobby-blue"></div>
+        </div>
+        <div class="lobby-col orange">
+          <h4 style="color:var(--orange);">Đội Cam</h4>
+          <div id="lobby-orange"></div>
+        </div>
+      </div>
+      <div class="team-row">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="lobby-hero-sel" aria-label="Chọn hero trong phòng" style="width:150px;"></select>
+          <button id="btn-lobby-switch-team">Đổi đội</button>
+        </div>
+        <button id="btn-lobby-start" class="btn-primary">Bắt đầu trận (Host)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CÀI ĐẶT -->
+  <div id="screen-settings" class="screen blur-ok">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Cài đặt hệ thống</h2>
+        <button id="btn-settings-close" class="btn-primary">Lưu & Đóng</button>
+      </div>
+      <div class="settings-grid">
+        <div class="setting-group">
+          <h4>Đồ họa & Hiệu năng</h4>
+          <div class="setting-row">
+            <span>Tỷ lệ render: <b id="lbl-scale">60%</b></span>
+            <input id="set-scale" type="range" min="40" max="100" step="5" value="60" />
+          </div>
+          <div class="setting-row">
+            <label class="toggle"><input id="set-autoscale" type="checkbox" checked /> Tự động giảm scale khi FPS thấp</label>
+          </div>
+          <div class="setting-row">
+            <label class="toggle"><input id="set-fps" type="checkbox" checked /> Hiện FPS & ms khung hình</label>
+          </div>
+          <div class="setting-row">
+            <label class="toggle"><input id="set-blur" type="checkbox" /> Hiệu ứng mờ nền menu</label>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <h4>Điều khiển & Âm thanh</h4>
+          <div class="setting-row">
+            <span>Độ nhạy cảm ứng: <b id="lbl-tsens">1.0</b></span>
+            <input id="set-tsens" type="range" min="0.4" max="2.4" step="0.1" value="1.0" />
+          </div>
+          <div class="setting-row">
+            <span>Độ nhạy chuột: <b id="lbl-msens">1.0</b></span>
+            <input id="set-msens" type="range" min="0.4" max="2.4" step="0.1" value="1.0" />
+          </div>
+          <div class="setting-row">
+            <span>Âm lượng: <b id="lbl-vol">70%</b></span>
+            <input id="set-vol" type="range" min="0" max="100" step="5" value="70" />
+          </div>
+          <div class="setting-row">
+            <label class="toggle"><input id="set-touch" type="checkbox" /> Ép hiện nút cảm ứng trên PC</label>
+          </div>
+        </div>
+
+        <div class="setting-group" style="grid-column: 1 / -1;">
+          <h4>Thông báo cục bộ (Capacitor)</h4>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:10px;">
+            <label class="toggle" style="font-size:12px;"><input id="set-n-join" type="checkbox" checked /> Có người vào / phòng 7/8</label>
+            <label class="toggle" style="font-size:12px;"><input id="set-n-start" type="checkbox" checked /> Trận bắt đầu (khi ở nền)</label>
+            <label class="toggle" style="font-size:12px;"><input id="set-n-combat" type="checkbox" checked /> Hạ gục / hồi sinh (khi ở nền)</label>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <button id="btn-req-notif">Xin lại quyền thông báo</button>
+            <span id="lbl-notif-status" style="font-size:12px;color:var(--muted);"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- KẾT QUẢ TRẬN ĐẤU -->
+  <div id="screen-result" class="screen blur-ok">
+    <div class="card narrow" style="text-align:center;">
+      <h2 id="result-title" class="card-title" style="font-size:28px;margin-bottom:4px;">CHIẾN THẮNG!</h2>
+      <p id="result-sub" class="subtitle" style="margin-bottom:14px;">Đội Xanh đạt 30 điểm hạ gục</p>
+      <div style="display:flex;justify-content:center;gap:24px;margin-bottom:14px;font-variant-numeric:tabular-nums;">
+        <div><div style="font-size:11px;color:var(--cyan);font-weight:800;">ĐỘI XANH</div><div id="res-blue" style="font-size:34px;font-weight:900;color:var(--cyan);">0</div></div>
+        <div><div style="font-size:11px;color:var(--orange);font-weight:800;">ĐỘI CAM</div><div id="res-orange" style="font-size:34px;font-weight:900;color:var(--orange);">0</div></div>
+      </div>
+      <div id="res-stats" style="font-size:13px;color:#d6e6fa;margin-bottom:16px;font-variant-numeric:tabular-nums;">Hạ gục: 0 · Tử trận: 0 · Sát thương: 0</div>
+      <div style="display:flex;gap:10px;justify-content:center;">
+        <button id="btn-res-replay" class="btn-primary" data-start="true">Chơi lại</button>
+        <button id="btn-res-menu" class="btn-ghost">Về Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HỘP XÁC NHẬN THOÁT / TẠM DỪNG -->
+  <div id="screen-confirm" class="screen blur-ok" role="dialog" aria-modal="true">
+    <div class="card narrow" style="text-align:center;">
+      <h2 id="confirm-title" class="card-title" style="justify-content:center;margin-bottom:8px;">Thoát trận?</h2>
+      <p id="confirm-desc" style="font-size:13px;color:var(--muted);margin:0 0 16px;">Tiến trình trận hiện tại sẽ kết thúc.</p>
+      <div style="display:flex;gap:10px;justify-content:center;">
+        <button id="btn-confirm-yes" class="btn-danger">Đồng ý</button>
+        <button id="btn-confirm-no" class="btn-primary">Ở lại</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HUD TRONG TRẬN -->
+  <div id="hud" data-testid="game-hud">
+    <div id="ads-scope"></div>
+    <div id="hurt-vignette"></div>
+
+    <div id="fps-box">60 FPS · 16.7 ms</div>
+
+    <div class="hud-top">
+      <span id="score-blue" class="score-team score-blue">0</span>
+      <span id="hud-timer" class="hud-timer">05:00</span>
+      <span id="score-orange" class="score-team score-orange">0</span>
+    </div>
+
+    <div class="hud-util">
+      <button id="btn-hud-fps" class="hud-icon-btn" title="Bật/tắt FPS" aria-label="Bật tắt FPS" tabindex="-1">FPS</button>
+      <button id="btn-hud-sb" class="hud-icon-btn" title="Bảng điểm" aria-label="Bảng điểm" tabindex="-1">≡</button>
+      <button id="btn-hud-mute" class="hud-icon-btn" title="Tắt/bật âm" aria-label="Tắt bật âm" tabindex="-1">♪</button>
+      <button id="btn-hud-pause" class="hud-icon-btn" title="Thoát trận" aria-label="Thoát trận" tabindex="-1">✕</button>
+    </div>
+
+    <div id="minimap-wrap"><canvas id="minimap" width="108" height="108"></canvas></div>
+    <div id="killfeed"></div>
+
+    <div id="crosshair">
+      <div class="ch-line ch-t"></div>
+      <div class="ch-line ch-b"></div>
+      <div class="ch-line ch-l"></div>
+      <div class="ch-line ch-r"></div>
+      <div class="ch-dot"></div>
+    </div>
+    <svg id="hitmarker" viewBox="0 0 24 24">
+      <line x1="3" y1="3" x2="9" y2="9"/><line x1="21" y1="3" x2="15" y2="9"/>
+      <line x1="3" y1="21" x2="9" y2="15"/><line x1="21" y1="21" x2="15" y2="15"/>
+    </svg>
+
+    <div id="dmg-layer"></div>
+    <div id="lock-hint">Nhấp vào màn hình để khóa chuột và ngắm bắn (Esc để mở khóa)</div>
+
+    <div class="hud-bottom-left">
+      <div class="bar-row"><span style="color:var(--green);">MÁU</span><span id="hud-hp-txt">100 / 100</span></div>
+      <div class="bar-track"><div id="bar-hp-ghost" class="bar-ghost"></div><div id="bar-hp" class="bar-fill bar-hp"></div></div>
+      <div class="bar-row"><span style="color:var(--cyan);">GIÁP</span><span id="hud-sh-txt">0</span></div>
+      <div class="bar-track"><div id="bar-sh" class="bar-fill bar-shield"></div></div>
+      <div class="bar-row"><span style="color:var(--orange);">ULT (F)</span><span id="hud-ult-txt">0%</span></div>
+      <div class="bar-track"><div id="bar-ult" class="bar-fill bar-ult"></div></div>
+    </div>
+
+    <div class="hud-bottom-right">
+      <div class="pc-skills">
+        <div id="sk-q" class="skill-ring ready">
+          <svg viewBox="0 0 50 50"><circle id="sk-q-ring" cx="25" cy="25" r="22" fill="none" stroke="#00f0ff" stroke-width="3" stroke-dasharray="138.2" stroke-dashoffset="0"/></svg>
+          <span>Q</span><span id="sk-q-cd" class="sk-cd"></span>
+        </div>
+        <div id="sk-e" class="skill-ring ready">
+          <svg viewBox="0 0 50 50"><circle id="sk-e-ring" cx="25" cy="25" r="22" fill="none" stroke="#00f0ff" stroke-width="3" stroke-dasharray="138.2" stroke-dashoffset="0"/></svg>
+          <span>E</span><span id="sk-e-cd" class="sk-cd"></span>
+        </div>
+        <div id="sk-f" class="skill-ring ult">
+          <svg viewBox="0 0 50 50"><circle id="sk-f-ring" cx="25" cy="25" r="22" fill="none" stroke="#ff6b2b" stroke-width="3" stroke-dasharray="138.2" stroke-dashoffset="138.2"/></svg>
+          <span>F</span><span id="sk-f-cd" class="sk-cd">0%</span>
+        </div>
+      </div>
+      <div class="ammo-box">
+        <div><span id="hud-ammo" class="ammo-cur">30</span> <span id="hud-mag" class="ammo-max">/ 30</span></div>
+        <div id="hud-hero-name" class="hero-tag">ASSASSIN</div>
+      </div>
+    </div>
+
+    <!-- Điều khiển cảm ứng -->
+    <div id="touch-controls">
+      <div id="look-zone"></div>
+      <div id="joy-zone"><div id="joy-knob"></div></div>
+      <button id="btn-sprint" class="t-btn" aria-label="Chạy nhanh">CHẠY</button>
+      <button id="btn-crouch" class="t-btn" aria-label="Ngồi">NGỒI</button>
+      <button id="btn-fire" class="t-btn" aria-label="Bắn">BẮN</button>
+      <button id="btn-ads" class="t-btn" aria-label="Ngắm">NGẮM</button>
+      <button id="btn-jump" class="t-btn" aria-label="Nhảy">NHẢY</button>
+      <button id="btn-reload" class="t-btn" aria-label="Nạp đạn">NẠP</button>
+      <button id="btn-q" class="t-btn" aria-label="Kỹ năng Q">Q</button>
+      <button id="btn-e" class="t-btn" aria-label="Kỹ năng E">E</button>
+      <button id="btn-ult" class="t-btn" aria-label="Ultimate">ULT</button>
+    </div>
+
+    <!-- Overlay hồi sinh 5 giây -->
+    <div id="respawn-overlay">
+      <div style="font-size:15px;font-weight:800;letter-spacing:0.12em;color:#ffd0d8;">BẠN ĐÃ BỊ HẠ GỤC</div>
+      <div id="respawn-sec">5</div>
+      <div style="font-size:12px;color:#cfe2fa;">Tự động hồi sinh...</div>
+    </div>
+
+    <!-- Bảng điểm -->
+    <div id="scoreboard">
+      <div class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h3 class="card-title">Bảng điểm trận đấu</h3>
+          <span style="font-size:12px;color:var(--muted);">Mục tiêu: 30 hạ gục</span>
+        </div>
+        <div id="sb-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <!-- Thư viện CDN cố định -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script>
+(function () {
+  'use strict';
+
+  /* ==========================================================================
+   * 1. CẤU HÌNH & DỮ LIỆU HERO
+   * ========================================================================== */
+  // Bật/tắt chế độ Nhiều người chơi (đặt true sau khi dán FIREBASE_CONFIG).
+  const MULTIPLAYER_ENABLED = false;
+  // Dán cấu hình Firebase Web App vào đây để bật chế độ Nhiều người chơi.
+  const FIREBASE_CONFIG = {
+    // apiKey: "",
+    // authDomain: "",
+    // databaseURL: "",
+    // projectId: "",
+    // storageBucket: "",
+    // messagingSenderId: "",
+    // appId: ""
+  };
+
+  const MATCH_KILL_LIMIT = 30;
+  const MATCH_TIME_LIMIT = 300; // 5 phút
+  const RESPAWN_TIME = 5.0;
+  const MAX_PLAYERS_ROOM = 8;
+  const MAX_BOTS_SOLO = 6;
+  const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // Không có 0, O, 1, I, L
+  const EYE_HEIGHT = 1.68;
+  const CROUCH_HEIGHT = 1.12;
+  const GRAVITY = 24;
+  const ARENA_HALF = 31;
+
+  // 4 Hero với thông số, vũ khí, 2 kỹ năng và 1 ultimate riêng biệt
+  const HEROES = {
+    tank: {
+      id: 'tank', name: 'Pháo Đài', role: 'Tank', color: 0x3b9eff,
+      hp: 200, shield: 40, speed: 6.2,
+      weapon: { name: 'Súng Máy Hạng Nặng', dmg: 18, fireRate: 0.125, mag: 32, reload: 1.9, spread: 0.028, adsSpread: 0.012, recoil: 0.016, range: 70, adsFov: 60, adsSlow: 0.8, auto: true, color: 0x55d6ff },
+      q: { name: 'Tấm chắn năng lượng', cd: 9 },
+      e: { name: 'Cường hóa giáp (+60)', cd: 12 },
+      ult: { name: 'Đại Lá Chắn (+120 giáp & hỏa lực)' },
+      descQ: 'Q: Tấm chắn phía trước', descE: 'E: +60 giáp tạm thời', descF: 'F: Đại Lá Chắn'
+    },
+    sniper: {
+      id: 'sniper', name: 'Ưng Đêm', role: 'Sniper', color: 0xffc857,
+      hp: 100, shield: 0, speed: 7.4,
+      weapon: { name: 'Súng Bắn Tỉa Xuyên', dmg: 70, fireRate: 0.95, mag: 5, reload: 2.1, spread: 0.055, adsSpread: 0.002, recoil: 0.055, range: 115, adsFov: 28, adsSlow: 0.45, auto: false, color: 0xffd166 },
+      q: { name: 'Mắt Ưng (đánh dấu)', cd: 10 },
+      e: { name: 'Nhảy lùi chiến thuật', cd: 8 },
+      ult: { name: 'Đạn Xuyên Phá (150 sát thương)' },
+      descQ: 'Q: Lộ diện địch', descE: 'E: Bật lùi né đạn', descF: 'F: Phát bắn xuyên phá'
+    },
+    support: {
+      id: 'support', name: 'Y Quân', role: 'Support', color: 0x22f59d,
+      hp: 130, shield: 20, speed: 7.5,
+      weapon: { name: 'Carbine Năng Lượng', dmg: 19, fireRate: 0.115, mag: 28, reload: 1.5, spread: 0.02, adsSpread: 0.008, recoil: 0.013, range: 78, adsFov: 56, adsSlow: 0.82, auto: true, color: 0x22f59d },
+      q: { name: 'Hồi máu đồng đội', cd: 8 },
+      e: { name: 'Hào quang tốc độ', cd: 11 },
+      ult: { name: 'Sóng Sinh Lực (hồi toàn bộ)' },
+      descQ: 'Q: Hồi +45 máu vùng gần', descE: 'E: Tăng tốc & +25 giáp', descF: 'F: Hồi đầy đội gần'
+    },
+    assassin: {
+      id: 'assassin', name: 'Bóng Đêm', role: 'Assassin', color: 0xff6b2b,
+      hp: 110, shield: 0, speed: 8.8,
+      weapon: { name: 'Tiểu Liên Bóng Tối', dmg: 15, fireRate: 0.08, mag: 30, reload: 1.25, spread: 0.032, adsSpread: 0.014, recoil: 0.012, range: 58, adsFov: 60, adsSlow: 0.88, auto: true, color: 0xff6b2b },
+      q: { name: 'Lướt nhanh (Dash)', cd: 4.5 },
+      e: { name: 'Tàng hình ngắn', cd: 10 },
+      ult: { name: 'Cuồng Sát (+60% sát thương)' },
+      descQ: 'Q: Lướt tốc độ cao', descE: 'E: Tàng hình 3.5 giây', descF: 'F: Cuồng Sát 6 giây'
+    }
+  };
+  const HERO_IDS = ['tank', 'sniper', 'support', 'assassin'];
+
+  function safeStorageGet(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v;
+    } catch (_) { return fallback; }
+  }
+  function safeStorageSet(key, val) {
+    try { localStorage.setItem(key, val); } catch (_) {}
+  }
+
+  function hasFirebaseConfig() {
+    return Boolean(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.databaseURL && FIREBASE_CONFIG.projectId);
+  }
+
+  function genRandomId(prefix, len) {
+    let out = prefix || '';
+    for (let i = 0; i < len; i++) {
+      out += CODE_ALPHABET.charAt(Math.floor(Math.random() * CODE_ALPHABET.length));
+    }
+    return out;
+  }
+
+  function round2(n) { return Math.round(n * 100) / 100; }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function damp(a, b, lambda, dt) { return lerp(a, b, 1 - Math.exp(-lambda * dt)); }
+  function $(id) { return document.getElementById(id); }
+
+  // Cài đặt mặc định (tối ưu cho máy yếu: renderScale 60%, tắt blur)
+  const DEFAULT_SETTINGS = {
+    renderScale: 60,
+    autoScale: true,
+    showFps: true,
+    useBlur: false,
+    touchSens: 1.0,
+    mouseSens: 1.0,
+    volume: 70,
+    forceTouch: false,
+    notifJoin: true,
+    notifStart: true,
+    notifCombat: true
+  };
+  let settings = Object.assign({}, DEFAULT_SETTINGS);
+  try {
+    const saved = JSON.parse(safeStorageGet('fpshero_settings', '{}'));
+    if (saved && typeof saved === 'object') Object.assign(settings, saved);
+  } catch (_) {}
+  function saveSettings() { safeStorageSet('fpshero_settings', JSON.stringify(settings)); }
+
+  let playerId = safeStorageGet('fpshero_pid', '');
+  if (!playerId) {
+    playerId = genRandomId('P_', 10);
+    safeStorageSet('fpshero_pid', playerId);
+  }
+  let playerName = safeStorageGet('fpshero_name', 'ChiếnBinh' + playerId.slice(-3));
+  let selectedHeroId = safeStorageGet('fpshero_hero', 'assassin');
+  if (!HEROES[selectedHeroId]) selectedHeroId = 'assassin';
+  let selectedTeam = 'blue';
+
+  // Phát hiện thiết bị cảm ứng
+  const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || /Android|iPhone|iPad/i.test(navigator.userAgent);
+  function applyBodyModes() {
+    document.body.classList.toggle('use-blur', Boolean(settings.useBlur));
+    document.body.classList.toggle('touch-mode', Boolean(isTouchDevice || settings.forceTouch));
+    $('fps-box').classList.toggle('show', Boolean(settings.showFps) && gameState === 'playing');
+  }
+
+  let toastTimer = 0;
+  function showToast(msg, ms) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), ms || 2600);
+  }
+
+  /* ==========================================================================
+   * 2. ÂM THANH (WEB AUDIO API - KHÔNG TẢI FILE NGOÀI)
+   * ========================================================================== */
+  const SFX = {
+    ctx: null,
+    muted: false,
+    ensure() {
+      if (this.muted || settings.volume <= 0) return null;
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          try { this.ctx = new AC(); } catch (_) { return null; }
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    },
+    tone(freq, endFreq, dur, type, gainVal) {
+      const ctx = this.ensure();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type || 'square';
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq > 0) osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      const vol = (settings.volume / 100) * (gainVal || 0.14);
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.01);
+    },
+    noise(dur, freq, gainVal) {
+      const ctx = this.ensure();
+      if (!ctx) return;
+      const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = freq || 1200;
+      const gain = ctx.createGain();
+      gain.gain.value = (settings.volume / 100) * (gainVal || 0.16);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start();
+    },
+    shoot(heroId) {
+      const j = 0.92 + Math.random() * 0.16;
+      if (heroId === 'sniper') {
+        this.noise(0.18, 900 * j, 0.25);
+        this.tone(260 * j, 55, 0.22, 'sawtooth', 0.18);
+      } else if (heroId === 'tank') {
+        this.noise(0.09, 650 * j, 0.18);
+        this.tone(180 * j, 60, 0.09, 'square', 0.12);
+      } else if (heroId === 'support') {
+        this.tone(620 * j, 190, 0.08, 'triangle', 0.12);
+      } else {
+        this.noise(0.06, 1600 * j, 0.14);
+        this.tone(440 * j, 120, 0.06, 'sawtooth', 0.09);
+      }
+    },
+    hit(isHead) {
+      if (isHead) this.tone(1180, 1680, 0.09, 'sine', 0.16);
+      else this.tone(520, 320, 0.05, 'triangle', 0.11);
+    },
+    kill() { this.tone(660, 990, 0.12, 'triangle', 0.15); setTimeout(() => this.tone(990, 1320, 0.14, 'triangle', 0.14), 70); },
+    reload() { this.tone(300, 420, 0.1, 'square', 0.08); },
+    skill() { this.tone(380, 760, 0.18, 'sine', 0.14); },
+    heal() { this.tone(520, 880, 0.22, 'sine', 0.13); },
+    hurt() { this.tone(140, 60, 0.14, 'sawtooth', 0.16); },
+    jump() { this.tone(190, 310, 0.09, 'sine', 0.08); }
+  };
+
+  /* ==========================================================================
+   * 3. THÔNG BÁO CỤC BỘ, KHÓA NGANG & NÚT BACK (CAPACITOR)
+   * ========================================================================== */
+  const Cap = {
+    notifIdCounter: 100,
+    inBackground: false,
+    isNative() { return Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); },
+    plugin(name) { return (this.isNative() && window.Capacitor.Plugins) ? window.Capacitor.Plugins[name] : null; },
+    async init() {
+      document.addEventListener('visibilitychange', () => {
+        this.inBackground = document.hidden;
+        if (document.hidden) clearHeldInputs();
+      });
+      const LN = this.plugin('LocalNotifications');
+      if (LN) {
+        try {
+          if (LN.createChannel) {
+            await LN.createChannel({
+              id: 'match_alerts',
+              name: 'Trận đấu',
+              description: 'Thông báo phòng chơi, bắt đầu trận và trạng thái hạ gục.',
+              importance: 5,
+              visibility: 1
+            });
+          }
+          if (LN.addListener) {
+            LN.addListener('localNotificationActionPerformed', (act) => {
+              const code = act && act.notification && act.notification.extra && act.notification.extra.roomCode;
+              if (code && gameState !== 'playing') {
+                openMultiWithCode(code);
+              }
+            });
+          }
+        } catch (_) {}
+      }
+      const AppPlugin = this.plugin('App');
+      if (AppPlugin && AppPlugin.addListener) {
+        try {
+          AppPlugin.addListener('appStateChange', (s) => { this.inBackground = !s.isActive; });
+          AppPlugin.addListener('backButton', () => handleAndroidBack());
+        } catch (_) {}
+      }
+      this.lockLandscape(false);
+    },
+    async requestNotifPerm() {
+      const LN = this.plugin('LocalNotifications');
+      if (LN && LN.requestPermissions) {
+        try {
+          const res = await LN.requestPermissions();
+          const ok = res && res.display === 'granted';
+          updateNotifStatusLabel(ok ? 'Đã cấp quyền thông báo' : 'Đã từ chối thông báo');
+          return ok;
+        } catch (_) {
+          updateNotifStatusLabel('Không thể xin quyền');
+          return false;
+        }
+      }
+      // Trình duyệt: bỏ qua không báo lỗi
+      updateNotifStatusLabel('Đang chạy trên trình duyệt (bỏ qua native)');
+      return false;
+    },
+    async notify(type, title, body, roomCode) {
+      if (type === 'join' && !settings.notifJoin) return;
+      if (type === 'start' && !settings.notifStart) return;
+      if (type === 'combat' && !settings.notifCombat) return;
+      // Không gửi trùng khi app đang ở phía trước (ngoại trừ cảnh báo phòng khi cần)
+      if (!this.inBackground && (type === 'start' || type === 'combat')) return;
+      const LN = this.plugin('LocalNotifications');
+      if (!LN || !LN.schedule) return;
+      try {
+        const id = ++this.notifIdCounter;
+        await LN.schedule({
+          notifications: [{
+            id: id,
+            title: title,
+            body: body,
+            channelId: 'match_alerts',
+            extra: roomCode ? { roomCode: roomCode } : {}
+          }]
+        });
+      } catch (_) {}
+    },
+    async lockLandscape(fullscreen) {
+      const SO = this.plugin('ScreenOrientation');
+      if (SO && SO.lock) {
+        try { await SO.lock({ orientation: 'landscape' }); } catch (_) {}
+      } else if (fullscreen && screen.orientation && screen.orientation.lock) {
+        screen.orientation.lock('landscape').catch(() => {});
+      }
+      const SB = this.plugin('StatusBar');
+      if (SB) {
+        try { if (fullscreen && SB.hide) await SB.hide(); else if (!fullscreen && SB.show) await SB.show(); } catch (_) {}
+      }
+      if (fullscreen && document.documentElement.requestFullscreen && this.isNative()) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    }
+  };
+
+  function updateNotifStatusLabel(txt) {
+    const el = $('lbl-notif-status');
+    if (el) el.textContent = txt;
+  }
+
+  let confirmCallback = null;
+  function showConfirm(title, desc, yesLabel, onYes) {
+    $('confirm-title').textContent = title;
+    $('confirm-desc').textContent = desc;
+    $('btn-confirm-yes').textContent = yesLabel || 'Đồng ý';
+    confirmCallback = onYes;
+    if (document.pointerLockElement) document.exitPointerLock();
+    $('screen-confirm').classList.add('active');
+  }
+  function closeConfirm() {
+    $('screen-confirm').classList.remove('active');
+    confirmCallback = null;
+  }
+  function handleAndroidBack() {
+    if ($('screen-confirm').classList.contains('active')) { closeConfirm(); return; }
+    if (gameState === 'playing') {
+      showConfirm('Thoát trận?', 'Bạn muốn thoát trận và quay về menu chính?', 'Thoát trận', () => leaveMatchToMenu());
+    } else if ($('screen-settings').classList.contains('active')) {
+      showScreen('screen-menu');
+    } else if ($('screen-hero').classList.contains('active')) {
+      showScreen('screen-menu');
+    } else if ($('screen-multi').classList.contains('active')) {
+      showScreen('screen-menu');
+    } else if ($('screen-lobby').classList.contains('active')) {
+      leaveRoom();
+      showScreen('screen-multi');
+    } else {
+      showConfirm('Thoát game?', 'Bạn muốn đóng ứng dụng FPS Hero?', 'Thoát', () => {
+        const AppPlugin = Cap.plugin('App');
+        if (AppPlugin && AppPlugin.exitApp) AppPlugin.exitApp();
+      });
+    }
+  }
+  /* ==========================================================================
+   * 4. RENDERER, CAMERA & TỐI ƯU HIỆU NĂNG (MỤC TIÊU 60 FPS MÁY YẾU)
+   * ========================================================================== */
+  const canvas = $('game-canvas');
+  // Phát hiện Software WebGL (SwiftShader/llvmpipe) chỉ để điều tiết frame pacing khi test không GPU
+  const isSoftwareGl = (() => {
+    try {
+      const probe = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+      if (!probe) return true;
+      const ext = probe.getExtension('WEBGL_debug_renderer_info');
+      const gpu = String(probe.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER));
+      const lc = probe.getExtension('WEBGL_lose_context');
+      if (lc) lc.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    } catch (_) { return false; }
+  })();
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas: canvas,
+    antialias: false,
+    powerPreference: 'high-performance',
+    stencil: false
+  });
+  renderer.setPixelRatio(1); // Cố định pixelRatio = 1 theo yêu cầu tối ưu
+  renderer.shadowMap.enabled = false; // Tắt bóng đổ để tối ưu GPU yếu
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b1224);
+  scene.fog = new THREE.Fog(0x0b1224, 30, 118); // Giới hạn tầm nhìn, hòa nền chân trời
+
+  const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.15, 120);
+  scene.add(camera);
+
+  // Ánh sáng tối giản: 1 Hemisphere + 1 Directional (không shadow)
+  const hemiLight = new THREE.HemisphereLight(0x9ac8ff, 0x222c40, 0.95);
+  scene.add(hemiLight);
+  const dirLight = new THREE.DirectionalLight(0xfff0dd, 0.78);
+  dirLight.position.set(22, 42, 18);
+  scene.add(dirLight);
+
+  function applyRenderScale() {
+    const scale = clamp(settings.renderScale, 40, 100) / 100;
+    const w = Math.max(320, Math.floor(window.innerWidth * scale));
+    const h = Math.max(180, Math.floor(window.innerHeight * scale));
+    renderer.setSize(w, h, false);
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', applyRenderScale);
+  applyRenderScale();
+
+  // Biến math dùng chung ngoài vòng lặp render (tránh cấp phát GC)
+  const _v1 = new THREE.Vector3();
+  const _v2 = new THREE.Vector3();
+  const _v3 = new THREE.Vector3();
+  const _mat4 = new THREE.Matrix4();
+  const _quat = new THREE.Quaternion();
+  const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const _scale = new THREE.Vector3(1, 1, 1);
+  const _color = new THREE.Color();
+  const _raycaster = new THREE.Raycaster();
+  const _screenPos = new THREE.Vector3();
+
+  /* ==========================================================================
+   * 5. BẢN ĐỒ "KHU CÔNG NGHIỆP NEON" (GỘP MESH TĨNH + INSTANCEDMESH)
+   * ========================================================================== */
+  const colliders = [];     // { minX, maxX, minY, maxY, minZ, maxZ }
+  const coverBoxesForRay = []; // Các hộp vô hình đơn giản cho raycast bắn & bot
+  const spawnBlue = [
+    { x: -6, z: 25 }, { x: 0, z: 26 }, { x: 6, z: 25 }, { x: -12, z: 24 }
+  ];
+  const spawnOrange = [
+    { x: 6, z: -25 }, { x: 0, z: -26 }, { x: -6, z: -25 }, { x: 12, z: -24 }
+  ];
+  // Các điểm waypoint cho bot tuần tra & tiến công
+  const WAYPOINTS = [
+    { x: 0, z: 22 }, { x: -14, z: 18 }, { x: 14, z: 18 },
+    { x: -20, z: 8 }, { x: -8, z: 10 }, { x: 8, z: 10 }, { x: 20, z: 8 },
+    { x: -22, z: 0 }, { x: -9, z: 0 }, { x: 9, z: 0 }, { x: 22, z: 0 },
+    { x: -20, z: -8 }, { x: -8, z: -10 }, { x: 8, z: -10 }, { x: 20, z: -8 },
+    { x: -14, z: -18 }, { x: 14, z: -18 }, { x: 0, z: -22 }
+  ];
+
+  // Hàm gộp nhiều BoxGeometry thành 1 BufferGeometry duy nhất với vertexColors (Three r128 core)
+  function buildMergedBoxGeometry(items) {
+    const pos = [];
+    const nor = [];
+    const col = [];
+    const tmpColor = new THREE.Color();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const g = new THREE.BoxGeometry(it.w, it.h, it.d).toNonIndexed();
+      const pAttr = g.attributes.position;
+      const nAttr = g.attributes.normal;
+      tmpColor.setHex(it.c);
+      for (let v = 0; v < pAttr.count; v++) {
+        pos.push(pAttr.getX(v) + it.x, pAttr.getY(v) + it.y, pAttr.getZ(v) + it.z);
+        nor.push(nAttr.getX(v), nAttr.getY(v), nAttr.getZ(v));
+        col.push(tmpColor.r, tmpColor.g, tmpColor.b);
+      }
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    merged.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    return merged;
+  }
+
+  const rayProxyGroup = new THREE.Group();
+  scene.add(rayProxyGroup);
+  const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+
+  function addStaticCollider(x, y, z, w, h, d, blockBullets) {
+    colliders.push({
+      minX: x - w / 2, maxX: x + w / 2,
+      minY: y - h / 2, maxY: y + h / 2,
+      minZ: z - d / 2, maxZ: z + d / 2
+    });
+    if (blockBullets !== false) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), proxyMat);
+      m.position.set(x, y, z);
+      m.updateMatrixWorld();
+      rayProxyGroup.add(m);
+      coverBoxesForRay.push(m);
+    }
+  }
+
+  function buildArena() {
+    const solidItems = [];
+    const neonItems = [];
+    const crateTransforms = [];
+    const pillarTransforms = [];
+
+    function pushBox(x, y, z, w, h, d, c, collide) {
+      solidItems.push({ x, y, z, w, h, d, c });
+      if (collide !== false) addStaticCollider(x, y, z, w, h, d, true);
+    }
+    function pushNeon(x, y, z, w, h, d, c) {
+      neonItems.push({ x, y, z, w, h, d, c });
+    }
+
+    // Sàn mở rộng ra ngoài biên để hòa vào fog (không lơ lửng trong void)
+    solidItems.push({ x: 0, y: -0.5, z: 0, w: 180, h: 1, d: 180, c: 0x0f1628 });
+    // Sàn đấu trường chính nâng nhẹ tránh z-fighting
+    solidItems.push({ x: 0, y: 0.02, z: 0, w: 64, h: 0.06, d: 64, c: 0x1a253b });
+    // Vạch phân làn giữa & khu vực 2 đội
+    solidItems.push({ x: 0, y: 0.055, z: 0, w: 62, h: 0.02, d: 1.4, c: 0x283856 });
+    solidItems.push({ x: 0, y: 0.055, z: 24, w: 32, h: 0.02, d: 12, c: 0x132b3e });
+    solidItems.push({ x: 0, y: 0.055, z: -24, w: 32, h: 0.02, d: 12, c: 0x382019 });
+
+    // Tường bao 4 phía
+    pushBox(0, 3.0, -32.5, 66, 6, 1.5, 0x24314a);
+    pushBox(0, 3.0, 32.5, 66, 6, 1.5, 0x24314a);
+    pushBox(-32.5, 3.0, 0, 1.5, 6, 66, 0x24314a);
+    pushBox(32.5, 3.0, 0, 1.5, 6, 66, 0x24314a);
+    // Dải neon trên tường
+    pushNeon(0, 5.2, -31.6, 62, 0.22, 0.16, 0xff6b2b);
+    pushNeon(0, 5.2, 31.6, 62, 0.22, 0.16, 0x00f0ff);
+    pushNeon(-31.6, 5.2, 0, 0.16, 0.22, 62, 0x3b82f6);
+    pushNeon(31.6, 5.2, 0, 0.16, 0.22, 62, 0x3b82f6);
+
+    // Tháp năng lượng trung tâm (Landmark chính nhìn thấy ngay từ điểm xuất phát)
+    pushBox(0, 4.5, 0, 4.8, 9.0, 4.8, 0x263552);
+    pushBox(0, 9.5, 0, 5.6, 1.0, 5.6, 0x1b263d, false);
+    pushNeon(0, 4.8, 2.48, 0.65, 7.6, 0.16, 0x00f0ff);
+    pushNeon(0, 4.8, -2.48, 0.65, 7.6, 0.16, 0xff6b2b);
+    pushNeon(2.48, 4.8, 0, 0.16, 7.6, 0.65, 0x38bdf8);
+    pushNeon(-2.48, 4.8, 0, 0.16, 7.6, 0.65, 0x38bdf8);
+
+    // 2 Bức tường chắn sườn trung tâm
+    pushBox(-13, 2.0, 0, 7.5, 4.0, 1.6, 0x2c3c5c);
+    pushBox(13, 2.0, 0, 7.5, 4.0, 1.6, 0x2c3c5c);
+    pushNeon(-13, 3.6, 0, 7.0, 0.16, 1.75, 0x00f0ff);
+    pushNeon(13, 3.6, 0, 7.0, 0.16, 1.75, 0xff6b2b);
+
+    // Tường chắn cửa căn cứ 2 đội (đối xứng)
+    pushBox(-11, 1.9, 17, 8, 3.8, 1.5, 0x223650);
+    pushBox(11, 1.9, 17, 8, 3.8, 1.5, 0x223650);
+    pushNeon(-11, 3.5, 17, 7.4, 0.16, 1.66, 0x00f0ff);
+    pushNeon(11, 3.5, 17, 7.4, 0.16, 1.66, 0x00f0ff);
+
+    pushBox(-11, 1.9, -17, 8, 3.8, 1.5, 0x3d2a2a);
+    pushBox(11, 1.9, -17, 8, 3.8, 1.5, 0x3d2a2a);
+    pushNeon(-11, 3.5, -17, 7.4, 0.16, 1.66, 0xff6b2b);
+    pushNeon(11, 3.5, -17, 7.4, 0.16, 1.66, 0xff6b2b);
+
+    // Các khối container / bục công nghiệp ở hai cánh
+    pushBox(-24, 1.6, 12, 4.5, 3.2, 6.5, 0x1e3a52);
+    pushBox(24, 1.6, 12, 4.5, 3.2, 6.5, 0x1e3a52);
+    pushBox(-24, 1.6, -12, 4.5, 3.2, 6.5, 0x4b2f24);
+    pushBox(24, 1.6, -12, 4.5, 3.2, 6.5, 0x4b2f24);
+
+    // Tòa nhà hậu cảnh ngoài biên (không va chạm, tạo chiều sâu đô thị công nghiệp)
+    const bgTowers = [
+      [-48, -45, 14, 24, 12], [0, -56, 20, 30, 14], [48, -44, 16, 22, 12],
+      [-52, 40, 14, 26, 14], [4, 56, 18, 28, 12], [50, 46, 15, 20, 12],
+      [-54, 0, 12, 18, 22], [54, 0, 12, 22, 22]
+    ];
+    for (let i = 0; i < bgTowers.length; i++) {
+      const t = bgTowers[i];
+      solidItems.push({ x: t[0], y: t[3] / 2, z: t[1], w: t[2], h: t[3], d: t[4], c: 0x121a2d });
+    }
+
+    // Gộp tất cả khối tĩnh thành 2 mesh duy nhất
+    const solidGeo = buildMergedBoxGeometry(solidItems);
+    const solidMesh = new THREE.Mesh(solidGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    scene.add(solidMesh);
+
+    const neonGeo = buildMergedBoxGeometry(neonItems);
+    const neonMesh = new THREE.Mesh(neonGeo, new THREE.MeshBasicMaterial({ vertexColors: true }));
+    scene.add(neonMesh);
+
+    // Thùng hàng che chắn lặp lại -> InstancedMesh (1 draw call!)
+    const crateCoords = [
+      [-5.5, 9.5], [5.5, 9.5], [-5.5, -9.5], [5.5, -9.5],
+      [-17, 6], [17, 6], [-17, -6], [17, -6],
+      [-1, 14.5], [1, -14.5], [-26, 0], [26, 0],
+      [-16, 22], [16, 22], [-16, -22], [16, -22]
+    ];
+    const crateGeo = new THREE.BoxGeometry(2.2, 1.55, 2.2);
+    const crateMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const crateInst = new THREE.InstancedMesh(crateGeo, crateMat, crateCoords.length);
+    for (let i = 0; i < crateCoords.length; i++) {
+      const cx = crateCoords[i][0];
+      const cz = crateCoords[i][1];
+      _mat4.makeTranslation(cx, 0.775, cz);
+      crateInst.setMatrixAt(i, _mat4);
+      _color.setHex(i % 2 === 0 ? 0x3b4f6b : 0x566c8a);
+      crateInst.setColorAt(i, _color);
+      addStaticCollider(cx, 0.775, cz, 2.2, 1.55, 2.2, true);
+      crateTransforms.push({ x: cx, z: cz, w: 2.2, d: 2.2 });
+    }
+    crateInst.instanceMatrix.needsUpdate = true;
+    if (crateInst.instanceColor) crateInst.instanceColor.needsUpdate = true;
+    crateInst.frustumCulled = false;
+    scene.add(crateInst);
+
+    // Cột đèn / trụ biên lặp lại -> InstancedMesh (1 draw call!)
+    for (let p = -24; p <= 24; p += 12) {
+      pillarTransforms.push([p, -30.5], [p, 30.5], [-30.5, p], [30.5, p]);
+    }
+    const pillarGeo = new THREE.CylinderGeometry(0.45, 0.55, 6.2, 6);
+    const pillarMat = new THREE.MeshLambertMaterial({ color: 0x2a3b58 });
+    const pillarInst = new THREE.InstancedMesh(pillarGeo, pillarMat, pillarTransforms.length);
+    for (let i = 0; i < pillarTransforms.length; i++) {
+      _mat4.makeTranslation(pillarTransforms[i][0], 3.1, pillarTransforms[i][1]);
+      pillarInst.setMatrixAt(i, _mat4);
+    }
+    pillarInst.instanceMatrix.needsUpdate = true;
+    pillarInst.frustumCulled = false;
+    scene.add(pillarInst);
+
+    // Lưu dữ liệu minimap tĩnh
+    window._arenaCrates = crateTransforms;
+  }
+  buildArena();
+
+  /* ==========================================================================
+   * 6. MÔ HÌNH NHÂN VẬT LOW-POLY (PHÂN BIỆT 4 HERO) & SÚNG GÓC NHÌN 1
+   * ========================================================================== */
+  function createActorMesh(heroId, team) {
+    const hero = HEROES[heroId] || HEROES.assassin;
+    const teamHex = team === 'blue' ? 0x00f0ff : 0xff6b2b;
+    const group = new THREE.Group();
+    const hitMeshes = [];
+
+    const matBody = new THREE.MeshLambertMaterial({ color: hero.color });
+    const matDark = new THREE.MeshLambertMaterial({ color: 0x1e2738 });
+    const matAccent = new THREE.MeshBasicMaterial({ color: teamHex });
+
+    // Bóng tròn tiếp xúc sàn (tối ưu thay cho real shadow)
+    const shadow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.65, 10),
+      new THREE.MeshBasicMaterial({ color: 0x02040a, transparent: true, opacity: 0.45, depthWrite: false })
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.06;
+    group.add(shadow);
+
+    // Tỷ lệ cơ thể theo từng Hero
+    const bodyW = heroId === 'tank' ? 0.92 : (heroId === 'assassin' ? 0.58 : 0.68);
+    const bodyH = heroId === 'tank' ? 0.98 : 0.86;
+
+    const legGeo = new THREE.BoxGeometry(0.24, 0.72, 0.24);
+    const legL = new THREE.Mesh(legGeo, matDark);
+    legL.position.set(-0.18, 0.36, 0);
+    const legR = new THREE.Mesh(legGeo, matDark);
+    legR.position.set(0.18, 0.36, 0);
+    group.add(legL, legR);
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH, 0.44), matBody);
+    torso.position.y = 0.72 + bodyH / 2;
+    torso.userData = { part: 'body' };
+    group.add(torso);
+    hitMeshes.push(torso);
+
+    // Dải ngực phát sáng màu đội để dễ nhận diện địch/đồng đội
+    const chestStrip = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.85, 0.16, 0.48), matAccent);
+    chestStrip.position.y = torso.position.y + 0.14;
+    group.add(chestStrip);
+
+    // Chi tiết riêng từng Hero
+    if (heroId === 'tank') {
+      const shL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.44, 0.54), matDark);
+      shL.position.set(-0.56, torso.position.y + 0.22, 0);
+      const shR = shL.clone();
+      shR.position.x = 0.56;
+      group.add(shL, shR);
+    } else if (heroId === 'support') {
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.5, 0.26), matAccent);
+      pack.position.set(0, torso.position.y, -0.32);
+      group.add(pack);
+    } else if (heroId === 'assassin') {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.5, 0.32), matAccent);
+      fin.position.set(0, torso.position.y + 0.3, -0.28);
+      fin.rotation.x = 0.45;
+      group.add(fin);
+    }
+
+    // Đầu (hitbox headshot x2 sát thương)
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.44, 0.44), matDark);
+    head.position.y = 0.72 + bodyH + 0.24;
+    head.userData = { part: 'head' };
+    group.add(head);
+    hitMeshes.push(head);
+
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 0.08), matAccent);
+    visor.position.set(0, head.position.y + 0.04, 0.22);
+    group.add(visor);
+
+    // Vũ khí đơn giản hướng về +Z
+    const gunLen = heroId === 'sniper' ? 1.15 : (heroId === 'tank' ? 0.85 : 0.68);
+    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, gunLen), matDark);
+    gun.position.set(bodyW * 0.5 + 0.1, torso.position.y + 0.06, gunLen * 0.42);
+    group.add(gun);
+
+    // Thanh máu nổi trên đầu
+    const hpBg = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.11), new THREE.MeshBasicMaterial({ color: 0x050912, side: THREE.DoubleSide }));
+    hpBg.position.y = head.position.y + 0.52;
+    const hpFill = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.075), new THREE.MeshBasicMaterial({ color: teamHex, side: THREE.DoubleSide }));
+    hpFill.position.set(0, 0, 0.01);
+    hpBg.add(hpFill);
+    group.add(hpBg);
+
+    group.userData = {
+      legL, legR, head, torso, gun, hpBg, hpFill, hitMeshes, matBody, matDark, matAccent, shadow,
+      walkPhase: 0, flashTimer: 0, baseColor: hero.color
+    };
+    return group;
+  }
+
+  // Mô hình súng góc nhìn thứ nhất gắn vào camera
+  const viewWeapon = new THREE.Group();
+  const vwBody = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.48), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+  const vwBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.36, 6), new THREE.MeshLambertMaterial({ color: 0x475569 }));
+  vwBarrel.rotation.x = Math.PI / 2;
+  vwBarrel.position.set(0, 0.03, -0.35);
+  const vwAccent = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.028, 0.34), new THREE.MeshBasicMaterial({ color: 0x00f0ff }));
+  vwAccent.position.set(0, 0.072, -0.02);
+  const vwMuzzle = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffd166 }));
+  vwMuzzle.position.set(0, 0.03, -0.58);
+  vwMuzzle.visible = false;
+  viewWeapon.add(vwBody, vwBarrel, vwAccent, vwMuzzle);
+  viewWeapon.position.set(0.28, -0.24, -0.45);
+  camera.add(viewWeapon);
+
+  // Tấm chắn năng lượng của Tank (bật khi dùng kỹ năng Q)
+  const tankShieldMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6, 2.0, 0.12),
+    new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.32, side: THREE.DoubleSide })
+  );
+  tankShieldMesh.position.set(0, -0.2, -1.6);
+  tankShieldMesh.visible = false;
+  camera.add(tankShieldMesh);
+  /* ==========================================================================
+   * 7. OBJECT POOLING (ĐẠN, HIỆU ỨNG HẠT, SỐ SÁT THƯƠNG - KHÔNG GC TRONG LOOP)
+   * ========================================================================== */
+  const TRACER_POOL_SIZE = 20;
+  const tracers = [];
+  const tracerGeo = new THREE.BoxGeometry(0.05, 0.05, 1.0);
+  for (let i = 0; i < TRACER_POOL_SIZE; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.9 });
+    const mesh = new THREE.Mesh(tracerGeo, mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    tracers.push({ mesh, mat, life: 0, maxLife: 0.1 });
+  }
+  let tracerCursor = 0;
+  function spawnTracer(from, to, colorHex) {
+    const t = tracers[tracerCursor];
+    tracerCursor = (tracerCursor + 1) % TRACER_POOL_SIZE;
+    const dist = from.distanceTo(to);
+    if (dist < 0.2) return;
+    t.mesh.position.copy(from).lerp(to, 0.5);
+    t.mesh.lookAt(to);
+    t.mesh.scale.set(1, 1, Math.min(dist, 90));
+    t.mat.color.setHex(colorHex || 0x00f0ff);
+    t.mat.opacity = 0.92;
+    t.mesh.visible = true;
+    t.life = 0.11;
+    t.maxLife = 0.11;
+  }
+
+  // Pool hạt nổ dùng chung 1 InstancedMesh duy nhất (1 draw call)
+  const PARTICLE_COUNT = 64;
+  const pGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+  const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const pInst = new THREE.InstancedMesh(pGeo, pMat, PARTICLE_COUNT);
+  pInst.frustumCulled = false;
+  scene.add(pInst);
+  const particles = [];
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    particles.push({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
+    _mat4.makeTranslation(0, -50, 0);
+    pInst.setMatrixAt(i, _mat4);
+    _color.setHex(0xffd166);
+    pInst.setColorAt(i, _color);
+  }
+  let pCursor = 0;
+  function spawnBurst(pos, colorHex, count) {
+    const n = count || 8;
+    _color.setHex(colorHex || 0xffd166);
+    for (let i = 0; i < n; i++) {
+      const p = particles[pCursor];
+      pCursor = (pCursor + 1) % PARTICLE_COUNT;
+      p.x = pos.x; p.y = pos.y; p.z = pos.z;
+      p.vx = (Math.random() - 0.5) * 8;
+      p.vy = 1.5 + Math.random() * 5;
+      p.vz = (Math.random() - 0.5) * 8;
+      p.life = 0.35 + Math.random() * 0.25;
+      p.maxLife = p.life;
+      pInst.setColorAt(pCursor === 0 ? PARTICLE_COUNT - 1 : pCursor - 1, _color);
+    }
+    if (pInst.instanceColor) pInst.instanceColor.needsUpdate = true;
+  }
+
+  // Pool số sát thương nổi DOM
+  const DMG_POOL_SIZE = 12;
+  const dmgLayer = $('dmg-layer');
+  const dmgPool = [];
+  for (let i = 0; i < DMG_POOL_SIZE; i++) {
+    const el = document.createElement('div');
+    el.className = 'dmg-num';
+    dmgLayer.appendChild(el);
+    dmgPool.push({ el, pos: new THREE.Vector3(), life: 0, maxLife: 0.75 });
+  }
+  let dmgCursor = 0;
+  function spawnDmgNum(worldPos, text, kind) {
+    const d = dmgPool[dmgCursor];
+    dmgCursor = (dmgCursor + 1) % DMG_POOL_SIZE;
+    d.pos.copy(worldPos);
+    d.pos.y += 0.35;
+    d.life = 0.72;
+    d.maxLife = 0.72;
+    d.el.textContent = text;
+    d.el.className = 'dmg-num' + (kind ? ' ' + kind : '');
+  }
+
+  // Killfeed pool 4 dòng
+  const KF_SIZE = 4;
+  const kfItems = [];
+  const kfWrap = $('killfeed');
+  for (let i = 0; i < KF_SIZE; i++) {
+    const el = document.createElement('div');
+    el.className = 'kf-item';
+    kfWrap.appendChild(el);
+    kfItems.push({ el, timer: 0 });
+  }
+  function pushKillfeed(text, teamColor) {
+    for (let i = KF_SIZE - 1; i > 0; i--) {
+      kfItems[i].el.textContent = kfItems[i - 1].el.textContent;
+      kfItems[i].el.style.borderRightColor = kfItems[i - 1].el.style.borderRightColor;
+      kfItems[i].timer = kfItems[i - 1].timer;
+      kfItems[i].el.classList.toggle('show', kfItems[i].timer > 0);
+    }
+    kfItems[0].el.textContent = text;
+    kfItems[0].el.style.borderRightColor = teamColor === 'orange' ? '#ff6b2b' : '#00f0ff';
+    kfItems[0].timer = 4.2;
+    kfItems[0].el.classList.add('show');
+  }
+
+  /* ==========================================================================
+   * 8. TRẠNG THÁI NGƯỜI CHƠI, VA CHẠM, SÚNG & KỸ NĂNG
+   * ========================================================================== */
+  let gameState = 'title'; // 'title' | 'playing' | 'ended'
+  let gameMode = 'solo';   // 'solo' | 'multi'
+  let matchTimer = MATCH_TIME_LIMIT;
+  let scoreBlue = 0;
+  let scoreOrange = 0;
+  let menuOrbitAngle = 0;
+
+  // Người chơi cục bộ
+  const player = {
+    x: 0, y: 0, z: 25, vx: 0, vy: 0, vz: 0,
+    yaw: 0, pitch: 0, onGround: true,
+    heroId: 'assassin', team: 'blue',
+    hp: 110, maxHp: 110, shield: 0, alive: true, respawnTimer: 0,
+    ammo: 30, reloading: false, reloadTimer: 0, fireCd: 0,
+    qCd: 0, eCd: 0, ultCharge: 0,
+    shieldWallTimer: 0, stealthTimer: 0, speedBuffTimer: 0, dmgBuffTimer: 0,
+    revealTimer: 0, dashTimer: 0,
+    kills: 0, deaths: 0, dmgDealt: 0,
+    recoilPitch: 0, spreadCur: 0, trauma: 0, walkBob: 0,
+    muzzleTimer: 0, hitmarkerTimer: 0, hurtFlash: 0,
+    lastHitBy: null, ghostHpRatio: 1
+  };
+
+  let bots = [];
+  const remotePlayers = {}; // id -> { id, name, hero, team, x, y, z, rot, tx, ty, tz, trot, hp, alive, kills, deaths, mesh }
+
+  function pickSpawn(team) {
+    const arr = team === 'blue' ? spawnBlue : spawnOrange;
+    const p = arr[Math.floor(Math.random() * arr.length)];
+    return { x: p.x + (Math.random() - 0.5) * 1.4, z: p.z + (Math.random() - 0.5) * 1.4 };
+  }
+
+  function applyHeroToPlayer(heroId, team) {
+    const h = HEROES[heroId] || HEROES.assassin;
+    player.heroId = h.id;
+    player.team = team;
+    player.maxHp = h.hp;
+    player.hp = h.hp;
+    player.shield = h.shield;
+    player.ammo = h.weapon.mag;
+    player.reloading = false;
+    player.reloadTimer = 0;
+    player.qCd = 0;
+    player.eCd = 0;
+    player.shieldWallTimer = 0;
+    player.stealthTimer = 0;
+    player.speedBuffTimer = 0;
+    player.dmgBuffTimer = 0;
+    vwAccent.material.color.setHex(h.color);
+    vwBarrel.scale.set(1, h.id === 'sniper' ? 1.7 : (h.id === 'tank' ? 1.25 : 0.9), 1);
+    $('hud-hero-name').textContent = h.name.toUpperCase() + ' · ' + h.role.toUpperCase();
+    $('hud-mag').textContent = '/ ' + h.weapon.mag;
+  }
+
+  function resetPlayerPosition(isInitial) {
+    const sp = isInitial
+      ? { x: player.team === 'blue' ? 0 : 0, z: player.team === 'blue' ? 24 : -24 }
+      : pickSpawn(player.team);
+    player.x = sp.x;
+    player.z = sp.z;
+    player.y = 0;
+    player.vx = player.vy = player.vz = 0;
+    player.onGround = true;
+    // Quay về hướng trung tâm đấu trường (không quay vào tường)
+    player.yaw = player.team === 'blue' ? 0 : Math.PI;
+    player.pitch = 0;
+    player.hp = player.maxHp;
+    player.shield = HEROES[player.heroId].shield;
+    player.ghostHpRatio = 1;
+    player.alive = true;
+    player.respawnTimer = 0;
+    player.ammo = HEROES[player.heroId].weapon.mag;
+    player.reloading = false;
+    $('respawn-overlay').classList.remove('show');
+  }
+
+  // Va chạm AABB đơn giản cho thực thể bán kính r, chiều cao h
+  function resolveHorizontalCollision(ent, r, h) {
+    ent.x = clamp(ent.x, -ARENA_HALF + r, ARENA_HALF - r);
+    ent.z = clamp(ent.z, -ARENA_HALF + r, ARENA_HALF - r);
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (ent.y >= c.maxY - 0.05 || ent.y + h <= c.minY + 0.05) continue;
+      const cx = clamp(ent.x, c.minX, c.maxX);
+      const cz = clamp(ent.z, c.minZ, c.maxZ);
+      const dx = ent.x - cx;
+      const dz = ent.z - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < r * r) {
+        if (d2 > 0.0001) {
+          const d = Math.sqrt(d2);
+          const push = r - d;
+          ent.x += (dx / d) * push;
+          ent.z += (dz / d) * push;
+        } else {
+          // Trường hợp ở đúng bên trong hộp -> đẩy ra cạnh gần nhất
+          const penL = Math.abs(ent.x - c.minX);
+          const penR = Math.abs(c.maxX - ent.x);
+          const penT = Math.abs(ent.z - c.minZ);
+          const penB = Math.abs(c.maxZ - ent.z);
+          const m = Math.min(penL, penR, penT, penB);
+          if (m === penL) ent.x = c.minX - r;
+          else if (m === penR) ent.x = c.maxX + r;
+          else if (m === penT) ent.z = c.minZ - r;
+          else ent.z = c.maxZ + r;
+        }
+      }
+    }
+  }
+
+  function addUltCharge(amount) {
+    player.ultCharge = clamp(player.ultCharge + amount, 0, 100);
+  }
+
+  function startReload() {
+    const w = HEROES[player.heroId].weapon;
+    if (!player.alive || player.reloading || player.ammo >= w.mag) return;
+    player.reloading = true;
+    player.reloadTimer = w.reload;
+    SFX.reload();
+  }
+
+  function triggerSkillQ() {
+    if (gameState !== 'playing' || !player.alive || player.qCd > 0) return;
+    const h = HEROES[player.heroId];
+    player.qCd = h.q.cd;
+    SFX.skill();
+    if (h.id === 'tank') {
+      player.shieldWallTimer = 4.5;
+      showToast('Bật tấm chắn năng lượng!', 1400);
+    } else if (h.id === 'sniper') {
+      player.revealTimer = 5.0;
+      showToast('Mắt Ưng: Đã đánh dấu kẻ địch!', 1400);
+    } else if (h.id === 'support') {
+      player.hp = Math.min(player.maxHp, player.hp + 45);
+      SFX.heal();
+      let healed = 0;
+      for (let i = 0; i < bots.length; i++) {
+        const b = bots[i];
+        if (b.team === player.team && b.alive && Math.hypot(b.x - player.x, b.z - player.z) < 12) {
+          b.hp = Math.min(b.maxHp, b.hp + 45);
+          healed++;
+        }
+      }
+      if (gameMode === 'multi') sendEvent({ type: 'heal', team: player.team, x: round2(player.x), z: round2(player.z), amt: 45 });
+      showToast('Hồi +45 máu' + (healed ? ' cho ' + healed + ' đồng đội!' : '!'), 1400);
+    } else if (h.id === 'assassin') {
+      const fx = -Math.sin(player.yaw);
+      const fz = -Math.cos(player.yaw);
+      player.vx = fx * 24;
+      player.vz = fz * 24;
+      player.dashTimer = 0.22;
+      showToast('Lướt nhanh!', 900);
+    }
+  }
+
+  function triggerSkillE() {
+    if (gameState !== 'playing' || !player.alive || player.eCd > 0) return;
+    const h = HEROES[player.heroId];
+    player.eCd = h.e.cd;
+    SFX.skill();
+    if (h.id === 'tank') {
+      player.shield = Math.min(180, player.shield + 60);
+      showToast('+60 giáp tạm thời!', 1300);
+    } else if (h.id === 'sniper') {
+      const bx = Math.sin(player.yaw);
+      const bz = Math.cos(player.yaw);
+      player.vx = bx * 14;
+      player.vz = bz * 14;
+      player.vy = 8.2;
+      player.onGround = false;
+      showToast('Nhảy lùi!', 900);
+    } else if (h.id === 'support') {
+      player.speedBuffTimer = 5.0;
+      player.shield = Math.min(100, player.shield + 25);
+      showToast('Hào quang tốc độ & +25 giáp!', 1300);
+    } else if (h.id === 'assassin') {
+      player.stealthTimer = 3.5;
+      showToast('Đang tàng hình 3.5s!', 1300);
+    }
+  }
+
+  function triggerUlt() {
+    if (gameState !== 'playing' || !player.alive || player.ultCharge < 100) return;
+    const h = HEROES[player.heroId];
+    player.ultCharge = 0;
+    SFX.kill();
+    if (h.id === 'tank') {
+      player.shield = 180;
+      player.shieldWallTimer = 6.0;
+      player.dmgBuffTimer = 6.0;
+      showToast('ULT: Đại Lá Chắn!', 1800);
+    } else if (h.id === 'sniper') {
+      fireWeapon(true); // Phát bắn xuyên phá 150 sát thương
+      showToast('ULT: Đạn Xuyên Phá!', 1600);
+    } else if (h.id === 'support') {
+      player.hp = player.maxHp;
+      player.shield = 60;
+      for (let i = 0; i < bots.length; i++) {
+        if (bots[i].team === player.team && bots[i].alive) bots[i].hp = bots[i].maxHp;
+      }
+      if (gameMode === 'multi') sendEvent({ type: 'heal', team: player.team, x: round2(player.x), z: round2(player.z), amt: 200 });
+      showToast('ULT: Sóng Sinh Lực!', 1800);
+    } else if (h.id === 'assassin') {
+      player.dmgBuffTimer = 6.0;
+      player.speedBuffTimer = 6.0;
+      showToast('ULT: Cuồng Sát!', 1800);
+    }
+  }
+
+  function getEnemyHitMeshes() {
+    const out = [];
+    if (gameMode === 'solo') {
+      for (let i = 0; i < bots.length; i++) {
+        const b = bots[i];
+        if (!b.alive || b.team === player.team) continue;
+        for (let m = 0; m < b.mesh.userData.hitMeshes.length; m++) {
+          const hm = b.mesh.userData.hitMeshes[m];
+          hm.userData.ownerKind = 'bot';
+          hm.userData.owner = b;
+          out.push(hm);
+        }
+      }
+    } else {
+      const ids = Object.keys(remotePlayers);
+      for (let i = 0; i < ids.length; i++) {
+        const rp = remotePlayers[ids[i]];
+        if (!rp.alive || rp.team === player.team || !rp.mesh) continue;
+        for (let m = 0; m < rp.mesh.userData.hitMeshes.length; m++) {
+          const hm = rp.mesh.userData.hitMeshes[m];
+          hm.userData.ownerKind = 'remote';
+          hm.userData.owner = rp;
+          out.push(hm);
+        }
+      }
+    }
+    return out;
+  }
+
+  function fireWeapon(isUltRail) {
+    const h = HEROES[player.heroId];
+    const w = h.weapon;
+    if (!player.alive) return;
+    if (!isUltRail) {
+      if (player.reloading || player.fireCd > 0) return;
+      if (player.ammo <= 0) { startReload(); return; }
+      player.ammo--;
+      player.fireCd = w.fireRate;
+      if (player.ammo === 0) setTimeout(startReload, 120);
+    }
+    player.stealthTimer = 0; // Bắn sẽ lộ diện
+    SFX.shoot(isUltRail ? 'sniper' : h.id);
+    player.muzzleTimer = 0.055;
+    vwMuzzle.visible = true;
+    vwMuzzle.material.color.setHex(isUltRail ? 0x00f0ff : w.color);
+    player.recoilPitch += isUltRail ? 0.06 : w.recoil;
+    player.trauma = Math.min(1, player.trauma + (isUltRail ? 0.45 : (h.id === 'sniper' ? 0.35 : 0.14)));
+
+    const spread = isUltRail ? 0 : (inputState.ads ? w.adsSpread : w.spread) + player.spreadCur;
+    player.spreadCur = Math.min(0.06, player.spreadCur + w.recoil * 0.45);
+
+    // Tia ray từ tâm camera + độ lan
+    _v1.set(
+      (Math.random() - 0.5) * spread * 2,
+      (Math.random() - 0.5) * spread * 2,
+      -1
+    ).normalize().applyQuaternion(camera.quaternion);
+    _raycaster.set(camera.position, _v1);
+    _raycaster.far = isUltRail ? 118 : w.range;
+
+    const wallHits = _raycaster.intersectObjects(coverBoxesForRay, false);
+    const maxDist = wallHits.length > 0 ? wallHits[0].distance : _raycaster.far;
+
+    const enemyMeshes = getEnemyHitMeshes();
+    const actorHits = _raycaster.intersectObjects(enemyMeshes, false);
+
+    // Điểm đầu nòng xuất phát của tia đạn
+    _v2.set(0.24, -0.18, -0.8).applyMatrix4(camera.matrixWorld);
+    _v3.copy(camera.position).addScaledVector(_v1, maxDist);
+
+    let hitAny = false;
+    if (actorHits.length > 0 && (isUltRail || actorHits[0].distance < maxDist)) {
+      const hit = actorHits[0];
+      const isHead = hit.object.userData.part === 'head';
+      const baseDmg = isUltRail ? 150 : w.dmg * (player.dmgBuffTimer > 0 ? 1.6 : 1);
+      const dmg = Math.round(baseDmg * (isHead ? 2 : 1));
+      hitAny = true;
+      _v3.copy(hit.point);
+
+      spawnBurst(hit.point, isHead ? 0xff6b2b : 0xffffff, isHead ? 10 : 6);
+      spawnDmgNum(hit.point, isHead ? dmg + '!' : String(dmg), isHead ? 'head' : '');
+      SFX.hit(isHead);
+      player.hitmarkerTimer = 0.16;
+      $('hitmarker').classList.toggle('head', isHead);
+      $('hitmarker').classList.add('show');
+      player.dmgDealt += dmg;
+      addUltCharge(Math.min(18, dmg * 0.22));
+
+      if (hit.object.userData.ownerKind === 'bot') {
+        damageBot(hit.object.userData.owner, dmg, player.team, playerName, true);
+      } else if (hit.object.userData.ownerKind === 'remote') {
+        const rp = hit.object.userData.owner;
+        sendEvent({ type: 'hit', target: rp.id, dmg: dmg, shooter: playerId, shooterName: playerName, head: isHead ? 1 : 0 });
+      }
+    } else if (wallHits.length > 0) {
+      spawnBurst(wallHits[0].point, 0x94a3b8, 4);
+    }
+
+    spawnTracer(_v2, _v3, isUltRail ? 0x00f0ff : w.color);
+    if (gameMode === 'multi') {
+      sendEvent({ type: 'shot', from: playerId, x: round2(_v2.x), y: round2(_v2.y), z: round2(_v2.z), tx: round2(_v3.x), ty: round2(_v3.y), tz: round2(_v3.z), c: w.color });
+    }
+    return hitAny;
+  }
+
+  function applyDamageToPlayer(dmg, attackerName, attackerTeam) {
+    if (!player.alive || gameState !== 'playing') return;
+    // Tấm chắn năng lượng Tank chặn 65% sát thương
+    if (player.shieldWallTimer > 0) dmg = Math.round(dmg * 0.35);
+    player.hurtFlash = 0.55;
+    SFX.hurt();
+    player.trauma = Math.min(1, player.trauma + 0.32);
+
+    if (player.shield > 0) {
+      const absorb = Math.min(player.shield, dmg);
+      player.shield -= absorb;
+      dmg -= absorb;
+    }
+    player.hp -= dmg;
+    player.lastHitBy = attackerName || 'Địch';
+    if (player.hp <= 0) {
+      player.hp = 0;
+      player.alive = false;
+      player.deaths++;
+      player.respawnTimer = RESPAWN_TIME;
+      $('respawn-overlay').classList.add('show');
+      $('respawn-sec').textContent = Math.ceil(RESPAWN_TIME);
+      if (attackerTeam === 'blue') scoreBlue++; else scoreOrange++;
+      pushKillfeed((attackerName || 'Địch') + ' ✦ ' + playerName, attackerTeam);
+      Cap.notify('combat', 'Bạn đã bị hạ gục', 'Bị hạ bởi ' + (attackerName || 'đối thủ') + '. Hồi sinh sau 5 giây.', currentRoomCode);
+      if (gameMode === 'multi') {
+        sendEvent({ type: 'death', victim: playerId, victimName: playerName, killerName: attackerName || 'Địch', killerTeam: attackerTeam });
+      }
+      checkMatchEnd();
+    }
+  }
+
+  /* ==========================================================================
+   * 9. BOT AI (TỐI ĐA 6 BOT, ĐI THEO WAYPOINT & PHÁT HIỆN BẰNG RAYCAST)
+   * ========================================================================== */
+  const BOT_NAMES = ['VệBinh', 'TiaChớp', 'LínhBạc', 'SóiĐêm', 'PháoBinh', 'BóngMa'];
+
+  function spawnSoloBots() {
+    clearBots();
+    // Tối đa 6 bot: 3 địch + 2 đồng đội (hoặc 3 vs 3)
+    const allyTeam = player.team;
+    const enemyTeam = player.team === 'blue' ? 'orange' : 'blue';
+    const slots = [
+      { team: enemyTeam, hero: 'tank', i: 0 },
+      { team: enemyTeam, hero: 'sniper', i: 1 },
+      { team: enemyTeam, hero: 'assassin', i: 2 },
+      { team: allyTeam, hero: 'support', i: 3 },
+      { team: allyTeam, hero: 'tank', i: 4 },
+      { team: enemyTeam, hero: 'support', i: 5 }
+    ];
+    for (let s = 0; s < Math.min(MAX_BOTS_SOLO, slots.length); s++) {
+      const cfg = slots[s];
+      const sp = pickSpawn(cfg.team);
+      const h = HEROES[cfg.hero];
+      const mesh = createActorMesh(cfg.hero, cfg.team);
+      mesh.position.set(sp.x, 0, sp.z);
+      scene.add(mesh);
+      bots.push({
+        id: 'BOT_' + s, name: BOT_NAMES[s] + ' [' + h.role + ']',
+        team: cfg.team, heroId: cfg.hero,
+        x: sp.x, y: 0, z: sp.z, yaw: cfg.team === 'blue' ? 0 : Math.PI,
+        hp: h.hp, maxHp: h.hp, alive: true, respawnTimer: 0,
+        wpIdx: Math.floor(Math.random() * WAYPOINTS.length),
+        fireCd: 0.6 + Math.random() * 0.8, strafeDir: Math.random() > 0.5 ? 1 : -1, strafeTimer: 2,
+        kills: 0, deaths: 0, mesh: mesh
+      });
+    }
+  }
+
+  function clearBots() {
+    for (let i = 0; i < bots.length; i++) scene.remove(bots[i].mesh);
+    bots = [];
+  }
+
+  function damageBot(bot, dmg, shooterTeam, shooterName, byPlayer) {
+    if (!bot.alive) return;
+    bot.hp -= dmg;
+    bot.mesh.userData.flashTimer = 0.08;
+    bot.mesh.userData.matBody.color.setHex(0xffffff);
+    if (bot.hp <= 0) {
+      bot.hp = 0;
+      bot.alive = false;
+      bot.deaths++;
+      bot.respawnTimer = RESPAWN_TIME;
+      bot.mesh.visible = false;
+      spawnBurst(_v3.set(bot.x, 1.0, bot.z), bot.team === 'blue' ? 0x00f0ff : 0xff6b2b, 14);
+      if (shooterTeam === 'blue') scoreBlue++; else scoreOrange++;
+      pushKillfeed(shooterName + ' ✦ ' + bot.name, shooterTeam);
+      if (byPlayer) {
+        player.kills++;
+        addUltCharge(25);
+        SFX.kill();
+      }
+      checkMatchEnd();
+    }
+  }
+
+  function hasLineOfSight(ax, ay, az, bx, by, bz) {
+    _v1.set(ax, ay, az);
+    _v2.set(bx - ax, by - ay, bz - az);
+    const dist = _v2.length();
+    if (dist < 0.5 || dist > 48) return false;
+    _v2.divideScalar(dist);
+    _raycaster.set(_v1, _v2);
+    _raycaster.far = dist - 0.3;
+    return _raycaster.intersectObjects(coverBoxesForRay, false).length === 0;
+  }
+
+  function updateBots(dt) {
+    for (let i = 0; i < bots.length; i++) {
+      const b = bots[i];
+      if (!b.alive) {
+        b.respawnTimer -= dt;
+        if (b.respawnTimer <= 0) {
+          const sp = pickSpawn(b.team);
+          b.x = sp.x; b.z = sp.z; b.y = 0;
+          b.hp = b.maxHp; b.alive = true;
+          b.mesh.visible = true;
+        }
+        continue;
+      }
+
+      // Flash khi trúng đạn
+      if (b.mesh.userData.flashTimer > 0) {
+        b.mesh.userData.flashTimer -= dt;
+        if (b.mesh.userData.flashTimer <= 0) b.mesh.userData.matBody.color.setHex(b.mesh.userData.baseColor);
+      }
+
+      // Tìm mục tiêu địch gần nhất trong tầm nhìn (raycast LOS)
+      let target = null;
+      let targetDist = 999;
+      let targetIsPlayer = false;
+      if (player.alive && player.team !== b.team && player.stealthTimer <= 0) {
+        const d = Math.hypot(player.x - b.x, player.z - b.z);
+        if (d < 42 && hasLineOfSight(b.x, 1.5, b.z, player.x, 1.4, player.z)) {
+          target = player; targetDist = d; targetIsPlayer = true;
+        }
+      }
+      for (let j = 0; j < bots.length; j++) {
+        const o = bots[j];
+        if (!o.alive || o.team === b.team) continue;
+        const d = Math.hypot(o.x - b.x, o.z - b.z);
+        if (d < targetDist && hasLineOfSight(b.x, 1.5, b.z, o.x, 1.4, o.z)) {
+          target = o; targetDist = d; targetIsPlayer = false;
+        }
+      }
+
+      const h = HEROES[b.heroId];
+      const moveSpd = h.speed * 0.62;
+      let moved = 0;
+
+      if (target) {
+        // Quay mặt về mục tiêu & di chuyển ngang tránh đạn
+        const ang = Math.atan2(target.x - b.x, target.z - b.z);
+        b.yaw = damp(b.yaw, ang, 7, dt);
+        b.strafeTimer -= dt;
+        if (b.strafeTimer <= 0) { b.strafeDir = -b.strafeDir; b.strafeTimer = 1.4 + Math.random() * 1.4; }
+        const preferDist = b.heroId === 'sniper' ? 20 : (b.heroId === 'assassin' ? 8 : 13);
+        const dirF = targetDist > preferDist + 2 ? 0.6 : (targetDist < preferDist - 3 ? -0.5 : 0);
+        const fx = Math.sin(ang);
+        const fz = Math.cos(ang);
+        b.x += (fx * dirF + fz * b.strafeDir * 0.65) * moveSpd * dt;
+        b.z += (fz * dirF - fx * b.strafeDir * 0.65) * moveSpd * dt;
+        moved = moveSpd * dt;
+
+        // Bắn mục tiêu
+        b.fireCd -= dt;
+        if (b.fireCd <= 0) {
+          b.fireCd = Math.max(0.32, h.weapon.fireRate * (b.heroId === 'sniper' ? 1.8 : 2.6));
+          const acc = targetDist < 15 ? 0.58 : (targetDist < 28 ? 0.42 : 0.25);
+          _v1.set(b.x, 1.38, b.z);
+          _v2.set(target.x + (Math.random() - 0.5) * 0.9, 1.25, target.z + (Math.random() - 0.5) * 0.9);
+          spawnTracer(_v1, _v2, b.team === 'blue' ? 0x00f0ff : 0xff6b2b);
+          if (Math.random() < acc) {
+            const dmg = Math.round(h.weapon.dmg * 0.48);
+            if (targetIsPlayer) {
+              applyDamageToPlayer(dmg, b.name, b.team);
+            } else {
+              const prevAlive = target.alive;
+              damageBot(target, dmg, b.team, b.name, false);
+              if (prevAlive && !target.alive) b.kills++;
+            }
+          }
+        }
+      } else {
+        // Tuần tra theo waypoint
+        const wp = WAYPOINTS[b.wpIdx];
+        const dx = wp.x - b.x;
+        const dz = wp.z - b.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 2.2) {
+          b.wpIdx = Math.floor(Math.random() * WAYPOINTS.length);
+        } else {
+          const ang = Math.atan2(dx, dz);
+          b.yaw = damp(b.yaw, ang, 5, dt);
+          b.x += (dx / d) * moveSpd * dt;
+          b.z += (dz / d) * moveSpd * dt;
+          moved = moveSpd * dt;
+        }
+      }
+
+      resolveHorizontalCollision(b, 0.52, 1.8);
+      b.mesh.position.set(b.x, 0, b.z);
+      b.mesh.rotation.y = b.yaw;
+
+      // Nhịp chân theo quãng đường
+      b.mesh.userData.walkPhase += moved * 5.2;
+      const sw = Math.sin(b.mesh.userData.walkPhase) * 0.45;
+      b.mesh.userData.legL.rotation.x = sw;
+      b.mesh.userData.legR.rotation.x = -sw;
+
+      // Thanh máu hướng về camera
+      const hpR = clamp(b.hp / b.maxHp, 0, 1);
+      b.mesh.userData.hpFill.scale.x = Math.max(0.01, hpR);
+      b.mesh.userData.hpFill.position.x = -(1 - hpR) * 0.45;
+      b.mesh.userData.hpBg.lookAt(camera.position);
+    }
+  }
+
+  /* ==========================================================================
+   * 10. ĐIỀU KHIỂN PC (WASD + POINTER LOCK) & CẢM ỨNG (JOYSTICK + VUỐT)
+   * ========================================================================== */
+  const inputState = {
+    fwd: 0, back: 0, left: 0, right: 0,
+    sprint: false, crouch: false, jump: false,
+    fire: false, ads: false, joyX: 0, joyY: 0, sbOpen: false
+  };
+  function clearHeldInputs() {
+    inputState.fwd = inputState.back = inputState.left = inputState.right = 0;
+    inputState.sprint = inputState.crouch = inputState.jump = inputState.fire = inputState.ads = inputState.sbOpen = false;
+    inputState.joyX = inputState.joyY = 0;
+    $('joy-knob').style.transform = 'translate3d(0,0,0)';
+    $('scoreboard').classList.remove('show');
+  }
+  window.addEventListener('blur', clearHeldInputs);
+
+  window.addEventListener('keydown', (e) => {
+    const code = e.code;
+    if (gameState === 'title' && (code === 'Enter' || code === 'Space') && $('screen-menu').classList.contains('active')) {
+      e.preventDefault();
+      openHeroSelect('solo');
+      return;
+    }
+    if (code === 'Escape') {
+      if (gameState === 'playing' && !document.pointerLockElement) handleAndroidBack();
+      return;
+    }
+    if (gameState !== 'playing') return;
+    if (code === 'KeyW' || code === 'ArrowUp') inputState.fwd = 1;
+    else if (code === 'KeyS' || code === 'ArrowDown') inputState.back = 1;
+    else if (code === 'KeyA' || code === 'ArrowLeft') inputState.left = 1;
+    else if (code === 'KeyD' || code === 'ArrowRight') inputState.right = 1;
+    else if (code === 'ShiftLeft' || code === 'ShiftRight') inputState.sprint = true;
+    else if (code === 'ControlLeft' || code === 'KeyC') inputState.crouch = true;
+    else if (code === 'Space') { inputState.jump = true; e.preventDefault(); }
+    else if (code === 'KeyR') startReload();
+    else if (code === 'KeyQ') triggerSkillQ();
+    else if (code === 'KeyE') triggerSkillE();
+    else if (code === 'KeyF') triggerUlt();
+    else if (code === 'Tab') { e.preventDefault(); inputState.sbOpen = true; renderScoreboard(); $('scoreboard').classList.add('show'); }
+  });
+  window.addEventListener('keyup', (e) => {
+    const code = e.code;
+    if (code === 'KeyW' || code === 'ArrowUp') inputState.fwd = 0;
+    else if (code === 'KeyS' || code === 'ArrowDown') inputState.back = 0;
+    else if (code === 'KeyA' || code === 'ArrowLeft') inputState.left = 0;
+    else if (code === 'KeyD' || code === 'ArrowRight') inputState.right = 0;
+    else if (code === 'ShiftLeft' || code === 'ShiftRight') inputState.sprint = false;
+    else if (code === 'ControlLeft' || code === 'KeyC') inputState.crouch = false;
+    else if (code === 'Space') inputState.jump = false;
+    else if (code === 'Tab') { inputState.sbOpen = false; $('scoreboard').classList.remove('show'); }
+  });
+
+  // Chuột & Pointer Lock trên PC
+  canvas.addEventListener('mousedown', (e) => {
+    if (gameState !== 'playing') return;
+    SFX.ensure();
+    if (!isTouchDevice && !document.pointerLockElement && canvas.requestPointerLock) {
+      canvas.requestPointerLock();
+    }
+    if (e.button === 0) inputState.fire = true;
+    if (e.button === 2) inputState.ads = true;
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) inputState.fire = false;
+    if (e.button === 2) inputState.ads = false;
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.addEventListener('mousemove', (e) => {
+    if (gameState !== 'playing' || document.pointerLockElement !== canvas) return;
+    const sens = 0.0022 * settings.mouseSens * (inputState.ads ? 0.6 : 1);
+    player.yaw -= e.movementX * sens;
+    player.pitch = clamp(player.pitch - e.movementY * sens, -1.42, 1.42);
+  });
+  document.addEventListener('pointerlockchange', () => {
+    $('lock-hint').classList.toggle('show', gameState === 'playing' && !isTouchDevice && !settings.forceTouch && document.pointerLockElement !== canvas);
+  });
+
+  // Điều khiển cảm ứng: Joystick ảo trái + Vùng vuốt phải
+  let joyId = null, joyCx = 0, joyCy = 0;
+  const joyZone = $('joy-zone');
+  const joyKnob = $('joy-knob');
+  joyZone.addEventListener('touchstart', (e) => {
+    if (joyId !== null) return;
+    const t = e.changedTouches[0];
+    joyId = t.identifier;
+    const r = joyZone.getBoundingClientRect();
+    joyCx = r.left + r.width / 2;
+    joyCy = r.top + r.height / 2;
+    e.preventDefault();
+  }, { passive: false });
+  joyZone.addEventListener('touchmove', (e) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier !== joyId) continue;
+      const maxR = 46;
+      const dx = t.clientX - joyCx;
+      const dy = t.clientY - joyCy;
+      const d = Math.hypot(dx, dy);
+      const cl = Math.min(d, maxR);
+      const ang = Math.atan2(dy, dx);
+      const kx = Math.cos(ang) * cl;
+      const ky = Math.sin(ang) * cl;
+      joyKnob.style.transform = 'translate3d(' + kx.toFixed(1) + 'px,' + ky.toFixed(1) + 'px,0)';
+      inputState.joyX = kx / maxR;
+      inputState.joyY = ky / maxR;
+    }
+    e.preventDefault();
+  }, { passive: false });
+  function endJoy(e) {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === joyId) {
+        joyId = null; inputState.joyX = 0; inputState.joyY = 0;
+        joyKnob.style.transform = 'translate3d(0,0,0)';
+      }
+    }
+  }
+  joyZone.addEventListener('touchend', endJoy);
+  joyZone.addEventListener('touchcancel', endJoy);
+
+  let lookId = null, lookLx = 0, lookLy = 0;
+  const lookZone = $('look-zone');
+  lookZone.addEventListener('touchstart', (e) => {
+    if (lookId !== null) return;
+    const t = e.changedTouches[0];
+    lookId = t.identifier; lookLx = t.clientX; lookLy = t.clientY;
+    SFX.ensure();
+    e.preventDefault();
+  }, { passive: false });
+  lookZone.addEventListener('touchmove', (e) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier !== lookId) continue;
+      const dx = t.clientX - lookLx;
+      const dy = t.clientY - lookLy;
+      lookLx = t.clientX; lookLy = t.clientY;
+      const sens = 0.0052 * settings.touchSens * (inputState.ads ? 0.55 : 1);
+      player.yaw -= dx * sens;
+      player.pitch = clamp(player.pitch - dy * sens, -1.42, 1.42);
+    }
+    e.preventDefault();
+  }, { passive: false });
+  function endLook(e) {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === lookId) lookId = null;
+    }
+  }
+  lookZone.addEventListener('touchend', endLook);
+  lookZone.addEventListener('touchcancel', endLook);
+
+  function bindTouchHold(id, onDown, onUp) {
+    const el = $(id);
+    const down = (e) => { e.preventDefault(); e.stopPropagation(); el.classList.add('pressed'); SFX.ensure(); onDown(); };
+    const up = (e) => { e.preventDefault(); e.stopPropagation(); el.classList.remove('pressed'); if (onUp) onUp(); };
+    el.addEventListener('touchstart', down, { passive: false });
+    el.addEventListener('touchend', up, { passive: false });
+    el.addEventListener('touchcancel', up, { passive: false });
+    el.addEventListener('mousedown', down);
+    el.addEventListener('mouseup', up);
+    el.addEventListener('mouseleave', up);
+  }
+  bindTouchHold('btn-fire', () => { inputState.fire = true; }, () => { inputState.fire = false; });
+  bindTouchHold('btn-ads', () => { inputState.ads = !inputState.ads; });
+  bindTouchHold('btn-jump', () => { inputState.jump = true; }, () => { inputState.jump = false; });
+  bindTouchHold('btn-reload', () => startReload());
+  bindTouchHold('btn-sprint', () => { inputState.sprint = !inputState.sprint; });
+  bindTouchHold('btn-crouch', () => { inputState.crouch = !inputState.crouch; });
+  bindTouchHold('btn-q', () => triggerSkillQ());
+  bindTouchHold('btn-e', () => triggerSkillE());
+  bindTouchHold('btn-ult', () => triggerUlt());
+
+  /* ==========================================================================
+   * 11. FIREBASE MULTIPLAYER & LOBBY (REALTIME DATABASE)
+   * ========================================================================== */
+  let fbApp = null;
+  let fbDb = null;
+  let currentRoomCode = '';
+  let currentRoomMeta = null;
+  let roomPlayersRef = null;
+  let roomMetaRef = null;
+  let roomEventsRef = null;
+  let connRef = null;
+  let syncTimer = 0;
+  let prevPlayerCount = 0;
+  let wasConnected = true;
+
+  function initFirebaseIfConfigured() {
+    if (!MULTIPLAYER_ENABLED) {
+      $('btn-multi').style.display = 'none';
+      $('menu-firebase-notice').classList.remove('show');
+      $('multi-firebase-notice').classList.remove('show');
+      return false;
+    }
+    const ok = hasFirebaseConfig() && typeof firebase !== 'undefined';
+    $('btn-multi').style.display = '';
+    $('menu-firebase-notice').classList.toggle('show', !ok);
+    $('multi-firebase-notice').classList.toggle('show', !ok);
+    if (!ok) return false;
+    if (!fbApp) {
+      try {
+        fbApp = firebase.initializeApp(FIREBASE_CONFIG);
+        fbDb = firebase.database();
+        connRef = fbDb.ref('.info/connected');
+        connRef.on('value', (snap) => {
+          const online = Boolean(snap.val());
+          if (!online && currentRoomCode && wasConnected) {
+            showToast('Đang kết nối lại...', 4000);
+          }
+          wasConnected = online;
+        });
+      } catch (err) {
+        showToast('Lỗi Firebase: ' + (err.message || 'Kiểm tra cấu hình'), 4000);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function handleFirebaseError(err) {
+    showToast('Lỗi Firebase: ' + (err && err.message ? err.message : 'Mất kết nối hoặc hết quota'), 4000);
+    leaveRoom();
+    showScreen('screen-menu');
+  }
+
+  function generateUniqueRoomCode(cb, tries) {
+    if ((tries || 0) > 6) { cb(null); return; }
+    const code = genRandomId('', 6);
+    fbDb.ref('rooms/' + code + '/meta').once('value').then((snap) => {
+      if (!snap.exists()) cb(code);
+      else generateUniqueRoomCode(cb, (tries || 0) + 1);
+    }).catch(handleFirebaseError);
+  }
+
+  function createRoom() {
+    if (!MULTIPLAYER_ENABLED) {
+      showToast('Chế độ nhiều người đang tắt');
+      return;
+    }
+    if (!initFirebaseIfConfigured()) {
+      showToast('Chưa cấu hình Firebase, chỉ chơi đơn');
+      return;
+    }
+    playerName = ($('inp-player-name').value.trim() || playerName).slice(0, 16);
+    safeStorageSet('fpshero_name', playerName);
+    generateUniqueRoomCode((code) => {
+      if (!code) { showToast('Không thể tạo mã phòng, thử lại.'); return; }
+      const meta = { host: playerId, createdAt: Date.now(), mode: 'tdm', status: 'waiting' };
+      fbDb.ref('rooms/' + code + '/meta').set(meta).then(() => joinRoom(code, true)).catch(handleFirebaseError);
+    });
+  }
+
+  function joinRoom(rawCode, skipCheck) {
+    if (!MULTIPLAYER_ENABLED) {
+      showToast('Chế độ nhiều người đang tắt');
+      return;
+    }
+    if (!initFirebaseIfConfigured()) {
+      showToast('Chưa cấu hình Firebase, chỉ chơi đơn');
+      return;
+    }
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (code.length !== 6) { showToast('Mã phòng gồm đúng 6 ký tự!'); return; }
+    playerName = ($('inp-player-name').value.trim() || playerName).slice(0, 16);
+    safeStorageSet('fpshero_name', playerName);
+
+    const enter = () => {
+      fbDb.ref('rooms/' + code + '/players').once('value').then((ps) => {
+        const count = ps.numChildren();
+        if (count >= MAX_PLAYERS_ROOM && !ps.hasChild(playerId)) {
+          showToast('Phòng đã đầy (8/8 người)!');
+          return;
+        }
+        currentRoomCode = code;
+        prevPlayerCount = count;
+        selectedTeam = count % 2 === 0 ? 'blue' : 'orange';
+        attachRoomListeners(code);
+        const myRef = fbDb.ref('rooms/' + code + '/players/' + playerId);
+        const initData = {
+          name: playerName, hero: selectedHeroId, team: selectedTeam,
+          x: 0, y: 0, z: selectedTeam === 'blue' ? 25 : -25, rot: 0,
+          hp: HEROES[selectedHeroId].hp, alive: true, kills: 0, deaths: 0
+        };
+        myRef.onDisconnect().remove();
+        myRef.set(initData).then(() => {
+          $('lobby-code').textContent = code;
+          $('lobby-hero-sel').value = selectedHeroId;
+          showScreen('screen-lobby');
+        }).catch(handleFirebaseError);
+      }).catch(handleFirebaseError);
+    };
+
+    if (skipCheck) enter();
+    else {
+      fbDb.ref('rooms/' + code + '/meta').once('value').then((snap) => {
+        if (!snap.exists()) { showToast('Không tìm thấy phòng ' + code); return; }
+        enter();
+      }).catch(handleFirebaseError);
+    }
+  }
+
+  function attachRoomListeners(code) {
+    detachRoomListeners();
+    roomMetaRef = fbDb.ref('rooms/' + code + '/meta');
+    roomPlayersRef = fbDb.ref('rooms/' + code + '/players');
+    roomEventsRef = fbDb.ref('rooms/' + code + '/events');
+
+    roomMetaRef.on('value', (snap) => {
+      if (!snap.exists()) return;
+      const meta = snap.val();
+      const prevStatus = currentRoomMeta ? currentRoomMeta.status : 'waiting';
+      currentRoomMeta = meta;
+      const isHost = meta.host === playerId;
+      $('btn-lobby-start').disabled = !isHost;
+      $('btn-lobby-start').textContent = isHost ? 'Bắt đầu trận (Host)' : 'Đang chờ Host bắt đầu...';
+      if (meta.status === 'playing' && prevStatus !== 'playing') {
+        Cap.notify('start', 'Trận đấu bắt đầu!', 'Phòng ' + code + ' đã vào trận.', code);
+        startMatch('multi');
+      } else if (meta.status === 'ended' && gameState === 'playing') {
+        finishMatch();
+      }
+    }, handleFirebaseError);
+
+    roomPlayersRef.on('value', (snap) => {
+      const data = snap.val() || {};
+      const ids = Object.keys(data);
+      renderLobbyPlayers(data);
+
+      // Thông báo khi có người vào phòng hoặc phòng đạt 7/8
+      if (prevPlayerCount > 0 && ids.length > prevPlayerCount) {
+        if (ids.length === 7) Cap.notify('join', 'Phòng sắp đầy (7/8)', 'Phòng ' + code + ' còn 1 chỗ trống!', code);
+        else Cap.notify('join', 'Có người vào phòng', 'Phòng ' + code + ' hiện có ' + ids.length + '/8 người.', code);
+      }
+      prevPlayerCount = ids.length;
+
+      // Đồng bộ remote players (nội suy vị trí)
+      let sb = 0, so = 0;
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const d = data[id];
+        if (d.team === 'blue') so += d.deaths || 0; else sb += d.deaths || 0;
+        if (id === playerId) continue;
+        if (!remotePlayers[id]) {
+          const mesh = createActorMesh(d.hero || 'assassin', d.team || 'orange');
+          mesh.position.set(d.x || 0, d.y || 0, d.z || 0);
+          scene.add(mesh);
+          remotePlayers[id] = Object.assign({ id, tx: d.x || 0, ty: d.y || 0, tz: d.z || 0, trot: d.rot || 0, mesh }, d);
+        } else {
+          const rp = remotePlayers[id];
+          rp.name = d.name; rp.team = d.team; rp.hero = d.hero;
+          rp.tx = d.x || 0; rp.ty = d.y || 0; rp.tz = d.z || 0; rp.trot = d.rot || 0;
+          rp.hp = d.hp; rp.alive = d.alive; rp.kills = d.kills || 0; rp.deaths = d.deaths || 0;
+          if (rp.mesh) rp.mesh.visible = Boolean(rp.alive);
+        }
+      }
+      if (gameMode === 'multi') { scoreBlue = sb; scoreOrange = so; }
+
+      // Xóa người đã thoát
+      const rIds = Object.keys(remotePlayers);
+      for (let i = 0; i < rIds.length; i++) {
+        if (!data[rIds[i]]) {
+          scene.remove(remotePlayers[rIds[i]].mesh);
+          delete remotePlayers[rIds[i]];
+        }
+      }
+
+      // Chuyển host nếu host cũ đã thoát
+      if (currentRoomMeta && ids.length > 0 && !data[currentRoomMeta.host]) {
+        if (ids[0] === playerId) roomMetaRef.child('host').set(playerId);
+      }
+    }, handleFirebaseError);
+
+    roomEventsRef.on('child_added', (snap) => {
+      const ev = snap.val();
+      if (!ev || ev.ts < Date.now() - 4000) return;
+      if (ev.type === 'shot' && ev.from !== playerId) {
+        spawnTracer(_v1.set(ev.x, ev.y, ev.z), _v2.set(ev.tx, ev.ty, ev.tz), ev.c || 0xff6b2b);
+      } else if (ev.type === 'hit' && ev.target === playerId) {
+        applyDamageToPlayer(ev.dmg || 10, ev.shooterName, remotePlayers[ev.shooter] ? remotePlayers[ev.shooter].team : 'orange');
+      } else if (ev.type === 'death' && ev.victim !== playerId) {
+        pushKillfeed((ev.killerName || 'Địch') + ' ✦ ' + (ev.victimName || '?'), ev.killerTeam);
+        if (ev.killerName === playerName) { player.kills++; addUltCharge(25); SFX.kill(); }
+      } else if (ev.type === 'heal' && ev.team === player.team && Math.hypot(ev.x - player.x, ev.z - player.z) < 12) {
+        player.hp = Math.min(player.maxHp, player.hp + (ev.amt || 40));
+        SFX.heal();
+      }
+    });
+  }
+
+  function detachRoomListeners() {
+    if (roomMetaRef) { roomMetaRef.off(); roomMetaRef = null; }
+    if (roomPlayersRef) { roomPlayersRef.off(); roomPlayersRef = null; }
+    if (roomEventsRef) { roomEventsRef.off(); roomEventsRef = null; }
+  }
+
+  function sendEvent(payload) {
+    if (!fbDb || !currentRoomCode) return;
+    payload.ts = Date.now();
+    const ref = fbDb.ref('rooms/' + currentRoomCode + '/events').push();
+    ref.set(payload).catch(() => {});
+    // Người tạo tự xóa sự kiện tạm thời sau 3 giây
+    setTimeout(() => { ref.remove().catch(() => {}); }, 3000);
+  }
+
+  function leaveRoom() {
+    const code = currentRoomCode;
+    detachRoomListeners();
+    if (fbDb && code) {
+      fbDb.ref('rooms/' + code + '/players/' + playerId).remove().then(() => {
+        fbDb.ref('rooms/' + code + '/players').once('value').then((snap) => {
+          if (!snap.exists() || snap.numChildren() === 0) {
+            fbDb.ref('rooms/' + code).remove().catch(() => {});
+          }
+        }).catch(() => {});
+      }).catch(() => {});
+    }
+    const rIds = Object.keys(remotePlayers);
+    for (let i = 0; i < rIds.length; i++) scene.remove(remotePlayers[rIds[i]].mesh);
+    Object.keys(remotePlayers).forEach((k) => delete remotePlayers[k]);
+    currentRoomCode = '';
+    currentRoomMeta = null;
+  }
+
+  function renderLobbyPlayers(data) {
+    const bEl = $('lobby-blue');
+    const oEl = $('lobby-orange');
+    bEl.innerHTML = ''; oEl.innerHTML = '';
+    const ids = Object.keys(data);
+    $('lobby-status').textContent = 'Đang chờ người chơi... (' + ids.length + '/' + MAX_PLAYERS_ROOM + ')';
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const p = data[id];
+      const row = document.createElement('div');
+      row.className = 'lobby-player';
+      const hostTag = currentRoomMeta && currentRoomMeta.host === id ? ' ★' : '';
+      const hName = HEROES[p.hero] ? HEROES[p.hero].name : 'Hero';
+      row.textContent = (p.name || 'Player') + hostTag + ' — ' + hName;
+      if (p.team === 'blue') bEl.appendChild(row); else oEl.appendChild(row);
+    }
+  }
+
+  function syncPlayerToFirebase(dt) {
+    if (gameMode !== 'multi' || !fbDb || !currentRoomCode) return;
+    syncTimer -= dt;
+    if (syncTimer > 0) return;
+    syncTimer = 1 / 12; // ~12 lần mỗi giây, làm tròn 2 chữ số thập phân
+    fbDb.ref('rooms/' + currentRoomCode + '/players/' + playerId).update({
+      x: round2(player.x), y: round2(player.y), z: round2(player.z),
+      rot: round2(player.yaw), hp: Math.round(player.hp),
+      alive: player.alive, kills: player.kills, deaths: player.deaths
+    }).catch(() => {});
+  }
+
+  function openMultiWithCode(code) {
+    if (!MULTIPLAYER_ENABLED) {
+      showScreen('screen-menu');
+      return;
+    }
+    showScreen('screen-multi');
+    $('inp-room-code').value = code.toUpperCase();
+    if (initFirebaseIfConfigured()) joinRoom(code, false);
+  }
+
+  /* ==========================================================================
+   * 12. HUD, MINIMAP 2D, LUỒNG MÀN HÌNH & VÒNG LẶP CHÍNH
+   * ========================================================================== */
+  const minimapCtx = $('minimap').getContext('2d');
+  function drawMinimap() {
+    const size = $('minimap').width;
+    const scale = size / 66;
+    minimapCtx.fillStyle = 'rgba(7,12,24,0.92)';
+    minimapCtx.fillRect(0, 0, size, size);
+    // Vẽ vật cản
+    minimapCtx.fillStyle = '#334663';
+    const crates = window._arenaCrates || [];
+    for (let i = 0; i < crates.length; i++) {
+      const c = crates[i];
+      minimapCtx.fillRect((c.x + 33 - c.w / 2) * scale, (c.z + 33 - c.d / 2) * scale, c.w * scale, c.d * scale);
+    }
+    minimapCtx.fillRect((0 + 33 - 2.4) * scale, (0 + 33 - 2.4) * scale, 4.8 * scale, 4.8 * scale);
+
+    // Bot & remote players
+    const list = gameMode === 'solo' ? bots : Object.values(remotePlayers);
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e.alive) continue;
+      if (e.team !== player.team && player.revealTimer <= 0 && Math.hypot(e.x - player.x, e.z - player.z) > 28) continue;
+      minimapCtx.fillStyle = e.team === 'blue' ? '#00f0ff' : '#ff6b2b';
+      minimapCtx.beginPath();
+      minimapCtx.arc((e.x + 33) * scale, (e.z + 33) * scale, 3, 0, Math.PI * 2);
+      minimapCtx.fill();
+    }
+    // Người chơi cục bộ
+    const px = (player.x + 33) * scale;
+    const py = (player.z + 33) * scale;
+    minimapCtx.fillStyle = '#22f59d';
+    minimapCtx.beginPath();
+    minimapCtx.arc(px, py, 3.6, 0, Math.PI * 2);
+    minimapCtx.fill();
+    minimapCtx.strokeStyle = '#22f59d';
+    minimapCtx.lineWidth = 1.5;
+    minimapCtx.beginPath();
+    minimapCtx.moveTo(px, py);
+    minimapCtx.lineTo(px - Math.sin(player.yaw) * 9, py - Math.cos(player.yaw) * 9);
+    minimapCtx.stroke();
+  }
+
+  function renderScoreboard() {
+    const rows = [{ name: playerName + ' (Bạn)', team: player.team, kills: player.kills, deaths: player.deaths }];
+    if (gameMode === 'solo') {
+      for (let i = 0; i < bots.length; i++) rows.push(bots[i]);
+    } else {
+      Object.values(remotePlayers).forEach((rp) => rows.push(rp));
+    }
+    rows.sort((a, b) => (b.kills || 0) - (a.kills || 0));
+    let html = '<table class="sb-table"><thead><tr><th>Người chơi</th><th>Đội</th><th>Hạ gục</th><th>Tử trận</th></tr></thead><tbody>';
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const tc = r.team === 'blue' ? 'var(--cyan)' : 'var(--orange)';
+      html += '<tr><td>' + String(r.name || '?').replace(/</g, '&lt;') + '</td><td style="color:' + tc + ';font-weight:700;">' + (r.team === 'blue' ? 'Xanh' : 'Cam') + '</td><td>' + (r.kills || 0) + '</td><td>' + (r.deaths || 0) + '</td></tr>';
+    }
+    html += '</tbody></table>';
+    $('sb-content').innerHTML = html;
+  }
+
+  function updateHud() {
+    const h = HEROES[player.heroId];
+    $('score-blue').textContent = String(scoreBlue);
+    $('score-orange').textContent = String(scoreOrange);
+    const t = Math.max(0, Math.ceil(matchTimer));
+    const mm = String(Math.floor(t / 60)).padStart(2, '0');
+    const ss = String(t % 60).padStart(2, '0');
+    $('hud-timer').textContent = mm + ':' + ss;
+
+    const hpR = clamp(player.hp / player.maxHp, 0, 1);
+    player.ghostHpRatio = Math.max(hpR, player.ghostHpRatio - 0.015);
+    $('bar-hp').style.transform = 'scaleX(' + hpR.toFixed(3) + ')';
+    $('bar-hp-ghost').style.transform = 'scaleX(' + player.ghostHpRatio.toFixed(3) + ')';
+    $('hud-hp-txt').textContent = Math.round(player.hp) + ' / ' + player.maxHp;
+    $('bar-sh').style.transform = 'scaleX(' + clamp(player.shield / 180, 0, 1).toFixed(3) + ')';
+    $('hud-sh-txt').textContent = String(Math.round(player.shield));
+    const ultR = clamp(player.ultCharge / 100, 0, 1);
+    $('bar-ult').style.transform = 'scaleX(' + ultR.toFixed(3) + ')';
+    $('hud-ult-txt').textContent = Math.round(player.ultCharge) + '%';
+
+    $('hud-ammo').textContent = player.reloading ? '...' : String(player.ammo);
+
+    // Cooldown vòng tròn
+    const CIRC = 138.2;
+    const qr = clamp(player.qCd / h.q.cd, 0, 1);
+    const er = clamp(player.eCd / h.e.cd, 0, 1);
+    $('sk-q-ring').style.strokeDashoffset = (qr * CIRC).toFixed(1);
+    $('sk-e-ring').style.strokeDashoffset = (er * CIRC).toFixed(1);
+    $('sk-f-ring').style.strokeDashoffset = ((1 - ultR) * CIRC).toFixed(1);
+    $('sk-q-cd').textContent = player.qCd > 0 ? player.qCd.toFixed(1) : '';
+    $('sk-e-cd').textContent = player.eCd > 0 ? player.eCd.toFixed(1) : '';
+    $('sk-f-cd').textContent = ultR >= 1 ? 'SẴN' : Math.round(player.ultCharge) + '%';
+    $('sk-q').classList.toggle('ready', player.qCd <= 0);
+    $('sk-e').classList.toggle('ready', player.eCd <= 0);
+    $('sk-f').classList.toggle('ready', ultR >= 1);
+
+    // Crosshair mở rộng theo spread / thu hẹp khi ngắm
+    const gap = inputState.ads ? 3 : 6 + player.spreadCur * 220;
+    const chLines = document.querySelectorAll('#crosshair .ch-line');
+    if (chLines.length === 4) {
+      chLines[0].style.transform = 'translateY(' + (-gap) + 'px)';
+      chLines[1].style.transform = 'translateY(' + gap + 'px)';
+      chLines[2].style.transform = 'translateX(' + (-gap) + 'px)';
+      chLines[3].style.transform = 'translateX(' + gap + 'px)';
+    }
+    $('ads-scope').classList.toggle('show', inputState.ads && player.heroId === 'sniper' && player.alive);
+    $('hurt-vignette').style.opacity = String(Math.max(player.hurtFlash, hpR < 0.3 && player.alive ? 0.35 : 0).toFixed(2));
+    drawMinimap();
+  }
+
+  function showScreen(id) {
+    document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
+    if (id && $(id)) $(id).classList.add('active');
+    applyBodyModes();
+  }
+
+  function buildHeroGridUI() {
+    const grid = $('hero-grid');
+    grid.innerHTML = '';
+    const selLobby = $('lobby-hero-sel');
+    selLobby.innerHTML = '';
+    HERO_IDS.forEach((id) => {
+      const h = HEROES[id];
+      const opt = document.createElement('option');
+      opt.value = id; opt.textContent = h.name + ' (' + h.role + ')';
+      selLobby.appendChild(opt);
+
+      const card = document.createElement('div');
+      card.className = 'hero-card' + (id === selectedHeroId ? ' selected' : '');
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.innerHTML =
+        '<div class="hero-head"><span class="hero-name">' + h.name + '</span><span class="hero-role">' + h.role + '</span></div>' +
+        '<div class="hero-stat"><span>Máu</span><b>' + h.hp + (h.shield ? ' + ' + h.shield : '') + '</b></div>' +
+        '<div class="hero-stat"><span>Tốc độ</span><b>' + h.speed.toFixed(1) + '</b></div>' +
+        '<div class="hero-stat"><span>Sát thương</span><b>' + h.weapon.dmg + '</b></div>' +
+        '<div class="hero-skills">' + h.descQ + '<br>' + h.descE + '<br><b style="color:var(--orange)">' + h.descF + '</b></div>';
+      card.addEventListener('click', () => {
+        selectedHeroId = id;
+        safeStorageSet('fpshero_hero', id);
+        document.querySelectorAll('.hero-card').forEach((c) => c.classList.remove('selected'));
+        card.classList.add('selected');
+      });
+      grid.appendChild(card);
+    });
+  }
+
+  function openHeroSelect(mode) {
+    gameMode = mode;
+    $('hero-mode-label').textContent = mode === 'solo'
+      ? 'Chế độ: Chơi đơn với Bot (Tối đa 6 bot · 30 hạ gục / 5 phút)'
+      : 'Chế độ: Nhiều người chơi qua mã phòng';
+    showScreen('screen-hero');
+  }
+
+  function startMatch(mode) {
+    gameMode = mode;
+    gameState = 'playing';
+    document.body.dataset.state = 'playing';
+    document.body.classList.add('playing-portrait');
+    matchTimer = MATCH_TIME_LIMIT;
+    scoreBlue = 0; scoreOrange = 0;
+    player.kills = 0; player.deaths = 0; player.dmgDealt = 0; player.ultCharge = 0;
+    clearHeldInputs();
+    applyHeroToPlayer(selectedHeroId, selectedTeam);
+    resetPlayerPosition(true);
+    if (mode === 'solo') spawnSoloBots(); else clearBots();
+    showScreen('');
+    $('hud').classList.add('active');
+    $('touch-controls').classList.add('active');
+    applyBodyModes();
+    Cap.lockLandscape(true);
+    if (!isTouchDevice && !settings.forceTouch) $('lock-hint').classList.add('show');
+  }
+
+  function checkMatchEnd() {
+    if (gameState !== 'playing') return;
+    if (scoreBlue >= MATCH_KILL_LIMIT || scoreOrange >= MATCH_KILL_LIMIT || matchTimer <= 0) {
+      finishMatch();
+    }
+  }
+
+  function finishMatch() {
+    if (gameState === 'ended') return;
+    gameState = 'ended';
+    document.body.dataset.state = 'gameover';
+    document.body.classList.remove('playing-portrait');
+    if (document.pointerLockElement) document.exitPointerLock();
+    $('hud').classList.remove('active');
+    $('touch-controls').classList.remove('active');
+    $('scoreboard').classList.remove('show');
+    $('lock-hint').classList.remove('show');
+    const winBlue = scoreBlue > scoreOrange;
+    const draw = scoreBlue === scoreOrange;
+    const playerWon = (winBlue && player.team === 'blue') || (!winBlue && !draw && player.team === 'orange');
+    $('result-title').textContent = draw ? 'HÒA TRẬN!' : (playerWon ? 'CHIẾN THẮNG!' : 'THẤT BẠI');
+    $('result-title').style.color = playerWon ? 'var(--cyan)' : (draw ? 'var(--gold)' : 'var(--orange)');
+    $('result-sub').textContent = draw ? 'Hai đội ngang điểm khi hết giờ' : ('Đội ' + (winBlue ? 'Xanh' : 'Cam') + ' thắng trận');
+    $('res-blue').textContent = String(scoreBlue);
+    $('res-orange').textContent = String(scoreOrange);
+    $('res-stats').textContent = 'Hạ gục: ' + player.kills + ' · Tử trận: ' + player.deaths + ' · Sát thương: ' + Math.round(player.dmgDealt);
+    showScreen('screen-result');
+  }
+
+  function leaveMatchToMenu() {
+    clearBots();
+    if (gameMode === 'multi') leaveRoom();
+    gameState = 'title';
+    document.body.dataset.state = 'title';
+    document.body.classList.remove('playing-portrait');
+    if (document.pointerLockElement) document.exitPointerLock();
+    $('hud').classList.remove('active');
+    $('touch-controls').classList.remove('active');
+    $('scoreboard').classList.remove('show');
+    $('lock-hint').classList.remove('show');
+    $('respawn-overlay').classList.remove('show');
+    showScreen('screen-menu');
+    Cap.lockLandscape(false);
+  }
+
+  // Kết nối sự kiện nút bấm UI
+  $('btn-solo').addEventListener('click', () => openHeroSelect('solo'));
+  $('btn-multi').addEventListener('click', () => {
+    if (!MULTIPLAYER_ENABLED) return;
+    initFirebaseIfConfigured();
+    $('inp-player-name').value = playerName;
+    showScreen('screen-multi');
+  });
+  $('btn-settings').addEventListener('click', () => { syncSettingsUI(); showScreen('screen-settings'); });
+  $('btn-hero-back').addEventListener('click', () => showScreen('screen-menu'));
+  $('btn-team-blue').addEventListener('click', () => { selectedTeam = 'blue'; $('btn-team-blue').className = 'active-blue'; $('btn-team-orange').className = ''; });
+  $('btn-team-orange').addEventListener('click', () => { selectedTeam = 'orange'; $('btn-team-orange').className = 'active-orange'; $('btn-team-blue').className = ''; });
+  $('btn-hero-confirm').addEventListener('click', () => startMatch('solo'));
+  $('btn-multi-back').addEventListener('click', () => showScreen('screen-menu'));
+  $('btn-create-room').addEventListener('click', createRoom);
+  $('btn-join-room').addEventListener('click', () => joinRoom($('inp-room-code').value, false));
+  $('btn-copy-link').addEventListener('click', () => {
+    const url = location.origin + location.pathname + '?code=' + currentRoomCode;
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(() => showToast('Đã sao chép link mời!')).catch(() => showToast('Mã phòng: ' + currentRoomCode));
+    else showToast('Link: ' + url);
+  });
+  $('btn-lobby-leave').addEventListener('click', () => { leaveRoom(); showScreen('screen-multi'); });
+  $('btn-lobby-switch-team').addEventListener('click', () => {
+    selectedTeam = selectedTeam === 'blue' ? 'orange' : 'blue';
+    if (fbDb && currentRoomCode) fbDb.ref('rooms/' + currentRoomCode + '/players/' + playerId + '/team').set(selectedTeam);
+  });
+  $('lobby-hero-sel').addEventListener('change', (e) => {
+    selectedHeroId = e.target.value;
+    safeStorageSet('fpshero_hero', selectedHeroId);
+    if (fbDb && currentRoomCode) fbDb.ref('rooms/' + currentRoomCode + '/players/' + playerId + '/hero').set(selectedHeroId);
+  });
+  $('btn-lobby-start').addEventListener('click', () => {
+    if (fbDb && currentRoomCode && currentRoomMeta && currentRoomMeta.host === playerId) {
+      fbDb.ref('rooms/' + currentRoomCode + '/meta/status').set('playing');
+    }
+  });
+  $('btn-res-replay').addEventListener('click', () => {
+    if (gameMode === 'solo') startMatch('solo');
+    else showScreen('screen-lobby');
+  });
+  $('btn-res-menu').addEventListener('click', leaveMatchToMenu);
+  $('btn-confirm-no').addEventListener('click', closeConfirm);
+  $('btn-confirm-yes').addEventListener('click', () => { const fn = confirmCallback; closeConfirm(); if (fn) fn(); });
+  $('btn-hud-pause').addEventListener('click', () => handleAndroidBack());
+  $('btn-hud-mute').addEventListener('click', (e) => { SFX.muted = !SFX.muted; e.currentTarget.textContent = SFX.muted ? '✕♪' : '♪'; e.currentTarget.blur(); });
+  $('btn-hud-fps').addEventListener('click', (e) => { settings.showFps = !settings.showFps; saveSettings(); applyBodyModes(); e.currentTarget.blur(); });
+  $('btn-hud-sb').addEventListener('click', (e) => { inputState.sbOpen = !inputState.sbOpen; if (inputState.sbOpen) renderScoreboard(); $('scoreboard').classList.toggle('show', inputState.sbOpen); e.currentTarget.blur(); });
+
+  function syncSettingsUI() {
+    $('set-scale').value = settings.renderScale; $('lbl-scale').textContent = settings.renderScale + '%';
+    $('set-autoscale').checked = settings.autoScale;
+    $('set-fps').checked = settings.showFps;
+    $('set-blur').checked = settings.useBlur;
+    $('set-tsens').value = settings.touchSens; $('lbl-tsens').textContent = Number(settings.touchSens).toFixed(1);
+    $('set-msens').value = settings.mouseSens; $('lbl-msens').textContent = Number(settings.mouseSens).toFixed(1);
+    $('set-vol').value = settings.volume; $('lbl-vol').textContent = settings.volume + '%';
+    $('set-touch').checked = settings.forceTouch;
+    $('set-n-join').checked = settings.notifJoin;
+    $('set-n-start').checked = settings.notifStart;
+    $('set-n-combat').checked = settings.notifCombat;
+  }
+  $('set-scale').addEventListener('input', (e) => { settings.renderScale = Number(e.target.value); $('lbl-scale').textContent = settings.renderScale + '%'; applyRenderScale(); });
+  $('set-tsens').addEventListener('input', (e) => { settings.touchSens = Number(e.target.value); $('lbl-tsens').textContent = Number(settings.touchSens).toFixed(1); });
+  $('set-msens').addEventListener('input', (e) => { settings.mouseSens = Number(e.target.value); $('lbl-msens').textContent = Number(settings.mouseSens).toFixed(1); });
+  $('set-vol').addEventListener('input', (e) => { settings.volume = Number(e.target.value); $('lbl-vol').textContent = settings.volume + '%'; });
+  $('btn-req-notif').addEventListener('click', () => Cap.requestNotifPerm());
+  $('btn-settings-close').addEventListener('click', () => {
+    settings.autoScale = $('set-autoscale').checked;
+    settings.showFps = $('set-fps').checked;
+    settings.useBlur = $('set-blur').checked;
+    settings.forceTouch = $('set-touch').checked;
+    settings.notifJoin = $('set-n-join').checked;
+    settings.notifStart = $('set-n-start').checked;
+    settings.notifCombat = $('set-n-combat').checked;
+    saveSettings();
+    applyRenderScale();
+    applyBodyModes();
+    showScreen('screen-menu');
+  });
+
+  $('btn-notif-allow').addEventListener('click', async () => {
+    safeStorageSet('fpshero_notif_asked', '1');
+    await Cap.requestNotifPerm();
+    showScreen('screen-menu');
+  });
+  $('btn-notif-skip').addEventListener('click', () => {
+    safeStorageSet('fpshero_notif_asked', '1');
+    showScreen('screen-menu');
+  });
+
+  // Cập nhật các pool hiệu ứng mỗi frame
+  function updateEffects(dt) {
+    for (let i = 0; i < tracers.length; i++) {
+      const t = tracers[i];
+      if (t.life > 0) {
+        t.life -= dt;
+        if (t.life <= 0) t.mesh.visible = false;
+        else t.mat.opacity = t.life / t.maxLife;
+      }
+    }
+    let pDirty = false;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const p = particles[i];
+      if (p.life > 0) {
+        pDirty = true;
+        p.life -= dt;
+        if (p.life <= 0) {
+          _mat4.makeTranslation(0, -50, 0);
+        } else {
+          p.vy -= 14 * dt;
+          p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+          const s = p.life / p.maxLife;
+          _v1.set(p.x, p.y, p.z);
+          _scale.set(s, s, s);
+          _mat4.compose(_v1, _quat, _scale);
+        }
+        pInst.setMatrixAt(i, _mat4);
+      }
+    }
+    if (pDirty) pInst.instanceMatrix.needsUpdate = true;
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    for (let i = 0; i < dmgPool.length; i++) {
+      const d = dmgPool[i];
+      if (d.life > 0) {
+        d.life -= dt;
+        d.pos.y += dt * 1.1;
+        _screenPos.copy(d.pos).project(camera);
+        if (d.life <= 0 || _screenPos.z < -1 || _screenPos.z > 1) {
+          d.el.style.opacity = '0';
+        } else {
+          const sx = (_screenPos.x * 0.5 + 0.5) * vw;
+          const sy = (-_screenPos.y * 0.5 + 0.5) * vh;
+          d.el.style.transform = 'translate3d(' + sx.toFixed(0) + 'px,' + sy.toFixed(0) + 'px,0) translate(-50%,-50%)';
+          d.el.style.opacity = String((d.life / d.maxLife).toFixed(2));
+        }
+      }
+    }
+
+    for (let i = 0; i < KF_SIZE; i++) {
+      if (kfItems[i].timer > 0) {
+        kfItems[i].timer -= dt;
+        if (kfItems[i].timer <= 0) kfItems[i].el.classList.remove('show');
+      }
+    }
+  }
+
+  // Biến theo dõi FPS & tự động giảm render scale khi < 40 FPS liên tục 3 giây
+  let lastTime = performance.now();
+  let fpsFrames = 0;
+  let fpsAccum = 0;
+  let lowFpsSec = 0;
+  let curFps = 60;
+  let curMs = 16.7;
+  let hudAccum = 0;
+  let frameId = 0;
+
+  // Chờ GPU vẽ xong khi chạy Software WebGL để tránh treo luồng chính
+  function afterDraw(cb) {
+    const gl = renderer.getContext();
+    if (gl && gl.fenceSync && gl.getSyncParameter) {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        const st = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (st === gl.UNSIGNALED) frameId = setTimeout(poll, 5);
+        else { if (sync) gl.deleteSync(sync); frameId = setTimeout(cb, 80); }
+      };
+      frameId = setTimeout(poll, 5);
+    } else {
+      frameId = setTimeout(cb, 80);
+    }
+  }
+
+  function updatePlayer(dt) {
+    const h = HEROES[player.heroId];
+    const w = h.weapon;
+    player.qCd = Math.max(0, player.qCd - dt);
+    player.eCd = Math.max(0, player.eCd - dt);
+    player.fireCd = Math.max(0, player.fireCd - dt);
+    player.shieldWallTimer = Math.max(0, player.shieldWallTimer - dt);
+    player.stealthTimer = Math.max(0, player.stealthTimer - dt);
+    player.speedBuffTimer = Math.max(0, player.speedBuffTimer - dt);
+    player.dmgBuffTimer = Math.max(0, player.dmgBuffTimer - dt);
+    player.revealTimer = Math.max(0, player.revealTimer - dt);
+    player.dashTimer = Math.max(0, player.dashTimer - dt);
+    player.spreadCur = damp(player.spreadCur, 0, 7, dt);
+    player.recoilPitch = damp(player.recoilPitch, 0, 12, dt);
+    player.trauma = Math.max(0, player.trauma - dt * 2.4);
+    player.hurtFlash = Math.max(0, player.hurtFlash - dt * 1.8);
+
+    if (player.muzzleTimer > 0) {
+      player.muzzleTimer -= dt;
+      if (player.muzzleTimer <= 0) vwMuzzle.visible = false;
+    }
+    if (player.hitmarkerTimer > 0) {
+      player.hitmarkerTimer -= dt;
+      if (player.hitmarkerTimer <= 0) $('hitmarker').classList.remove('show');
+    }
+
+    tankShieldMesh.visible = player.shieldWallTimer > 0 && player.alive;
+
+    if (!player.alive) {
+      player.respawnTimer -= dt;
+      $('respawn-sec').textContent = Math.max(1, Math.ceil(player.respawnTimer));
+      if (player.respawnTimer <= 0) {
+        resetPlayerPosition();
+        Cap.notify('combat', 'Đã hồi sinh!', 'Bạn đã sẵn sàng quay lại giao tranh.', currentRoomCode);
+        if (gameMode === 'multi') sendEvent({ type: 'respawn', id: playerId });
+      }
+      return;
+    }
+
+    if (player.reloading) {
+      player.reloadTimer -= dt;
+      if (player.reloadTimer <= 0) {
+        player.reloading = false;
+        player.ammo = w.mag;
+      }
+    }
+
+    // Di chuyển
+    let moveZ = inputState.fwd - inputState.back - inputState.joyY;
+    let moveX = inputState.right - inputState.left + inputState.joyX;
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 1) { moveX /= len; moveZ /= len; }
+
+    let spd = h.speed;
+    if (inputState.sprint && moveZ > 0.2) spd *= 1.32;
+    if (inputState.crouch) spd *= 0.62;
+    if (inputState.ads) spd *= w.adsSlow;
+    if (player.speedBuffTimer > 0) spd *= 1.3;
+
+    if (player.dashTimer <= 0) {
+      const sy = Math.sin(player.yaw);
+      const cy = Math.cos(player.yaw);
+      const wx = -sy * moveZ + cy * moveX;
+      const wz = -cy * moveZ - sy * moveX;
+      player.vx = damp(player.vx, wx * spd, 14, dt);
+      player.vz = damp(player.vz, wz * spd, 14, dt);
+    }
+
+    if (inputState.jump && player.onGround) {
+      player.vy = 8.4;
+      player.onGround = false;
+      SFX.jump();
+    }
+    player.vy -= GRAVITY * dt;
+    player.x += player.vx * dt;
+    player.z += player.vz * dt;
+    player.y += player.vy * dt;
+    if (player.y <= 0) { player.y = 0; player.vy = 0; player.onGround = true; }
+    resolveHorizontalCollision(player, 0.5, 1.8);
+
+    // Camera FPS & hiệu ứng lắc bước đi + giật súng + rung chấn trauma
+    const speedMag = Math.hypot(player.vx, player.vz);
+    if (player.onGround && speedMag > 0.6) player.walkBob += speedMag * dt * 1.9;
+    const targetEye = inputState.crouch ? CROUCH_HEIGHT : EYE_HEIGHT;
+    const shake = player.trauma * player.trauma * 0.04;
+    camera.position.set(
+      player.x + (Math.random() - 0.5) * shake,
+      player.y + targetEye + Math.sin(player.walkBob) * 0.045,
+      player.z
+    );
+    _euler.set(clamp(player.pitch + player.recoilPitch + (Math.random() - 0.5) * shake, -1.48, 1.48), player.yaw, 0, 'YXZ');
+    camera.quaternion.setFromEuler(_euler);
+
+    // Zoom FOV khi ngắm (ADS)
+    const targetFov = inputState.ads ? w.adsFov : (inputState.sprint && moveZ > 0.2 ? 78 : 72);
+    if (Math.abs(camera.fov - targetFov) > 0.1) {
+      camera.fov = damp(camera.fov, targetFov, 14, dt);
+      camera.updateProjectionMatrix();
+    }
+    viewWeapon.visible = !(inputState.ads && player.heroId === 'sniper');
+    viewWeapon.position.set(
+      damp(viewWeapon.position.x, inputState.ads ? 0 : 0.28, 16, dt),
+      damp(viewWeapon.position.y, (inputState.ads ? -0.18 : -0.24) + Math.abs(Math.sin(player.walkBob)) * -0.015, 16, dt),
+      damp(viewWeapon.position.z, -0.45 + player.recoilPitch * 0.9, 18, dt)
+    );
+
+    if (inputState.fire) fireWeapon(false);
+  }
+
+  function updateRemotePlayers(dt) {
+    const ids = Object.keys(remotePlayers);
+    for (let i = 0; i < ids.length; i++) {
+      const rp = remotePlayers[ids[i]];
+      if (!rp.mesh) continue;
+      rp.x = damp(rp.x, rp.tx, 10, dt);
+      rp.y = damp(rp.y, rp.ty, 10, dt);
+      rp.z = damp(rp.z, rp.tz, 10, dt);
+      rp.rot = damp(rp.rot, rp.trot, 10, dt);
+      rp.mesh.position.set(rp.x, rp.y, rp.z);
+      rp.mesh.rotation.y = rp.rot + Math.PI;
+      const maxHp = HEROES[rp.hero] ? HEROES[rp.hero].hp : 100;
+      const hpR = clamp((rp.hp || 0) / maxHp, 0, 1);
+      rp.mesh.userData.hpFill.scale.x = Math.max(0.01, hpR);
+      rp.mesh.userData.hpFill.position.x = -(1 - hpR) * 0.45;
+      rp.mesh.userData.hpBg.lookAt(camera.position);
+    }
+  }
+
+  function tick() {
+    const now = performance.now();
+    const rawDt = (now - lastTime) / 1000;
+    lastTime = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    // Đo FPS và auto-adjust render scale nếu < 40 FPS liên tục 3 giây
+    fpsFrames++;
+    fpsAccum += rawDt;
+    if (fpsAccum >= 0.4) {
+      curFps = Math.round(fpsFrames / fpsAccum);
+      curMs = (fpsAccum / fpsFrames) * 1000;
+      fpsFrames = 0; fpsAccum = 0;
+      if (settings.showFps && gameState === 'playing') {
+        const fb = $('fps-box');
+        fb.textContent = curFps + ' FPS · ' + curMs.toFixed(1) + ' ms · ' + settings.renderScale + '%';
+        fb.style.color = curFps >= 45 ? '#22f59d' : (curFps >= 30 ? '#ffd166' : '#ff3b5c');
+      }
+      if (settings.autoScale && gameState === 'playing' && !isSoftwareGl) {
+        if (curFps < 40) {
+          lowFpsSec += 0.4;
+          if (lowFpsSec >= 3.0 && settings.renderScale > 40) {
+            settings.renderScale = Math.max(40, settings.renderScale - 10);
+            lowFpsSec = 0;
+            applyRenderScale();
+            saveSettings();
+            showToast('Tự động giảm render scale xuống ' + settings.renderScale + '%', 2000);
+          }
+        } else lowFpsSec = 0;
+      }
+    }
+
+    if (gameState === 'title') {
+      // Camera quay mượt quanh đấu trường làm nền động cho Menu chính
+      menuOrbitAngle += dt * 0.14;
+      camera.position.set(Math.sin(menuOrbitAngle) * 28, 12.5, Math.cos(menuOrbitAngle) * 28);
+      camera.lookAt(0, 3.2, 0);
+      viewWeapon.visible = false;
+      tankShieldMesh.visible = false;
+    } else if (gameState === 'playing') {
+      matchTimer = Math.max(0, matchTimer - dt);
+      updatePlayer(dt);
+      if (gameMode === 'solo') updateBots(dt);
+      else { updateRemotePlayers(dt); syncPlayerToFirebase(dt); }
+      updateEffects(dt);
+      hudAccum += dt;
+      if (hudAccum >= 0.08) { hudAccum = 0; updateHud(); }
+      if (matchTimer <= 0) checkMatchEnd();
+    }
+
+    renderer.render(scene, camera);
+    if (isSoftwareGl) afterDraw(tick);
+    else frameId = requestAnimationFrame(tick);
+  }
+
+  /* ==========================================================================
+   * KHỞI ĐỘNG ỨNG DỤNG
+   * ========================================================================== */
+  buildHeroGridUI();
+  initFirebaseIfConfigured();
+  Cap.init();
+  applyBodyModes();
+
+  const urlParams = new URLSearchParams(location.search);
+  const autoStart = urlParams.get('autostart') === '1';
+  const inviteCode = urlParams.get('code');
+
+  if (autoStart) {
+    startMatch('solo');
+  } else if (MULTIPLAYER_ENABLED && inviteCode) {
+    openMultiWithCode(inviteCode);
+  } else if (!safeStorageGet('fpshero_notif_asked', '')) {
+    showScreen('screen-notif');
+  } else {
+    showScreen('screen-menu');
+  }
+
+  frameId = requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
