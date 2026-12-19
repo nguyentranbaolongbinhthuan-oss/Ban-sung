@@ -5,29 +5,58 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
-      - name: Tải mã nguồn
+      - name: 1. Tải mã nguồn
         uses: actions/checkout@v4
 
-      - name: Cài đặt Node.js 20
+      - name: 2. Kiểm tra file www/index.html và capacitor.config.json
+        run: |
+          set -euo pipefail
+          test -f www/index.html || { echo "::error::Thiếu file www/index.html trong repo"; exit 1; }
+          test -f capacitor.config.json || { echo "::error::Thiếu file capacitor.config.json trong repo"; exit 1; }
+          ls -lh www/index.html capacitor.config.json
+
+      - name: 3. Cài đặt Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Cài đặt Java 17
+      - name: 4. Cài đặt Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Cài đặt Android SDK & Gradle
-        uses: android-actions/setup-android@v3
+      - name: 5. Cấu hình Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Không tìm thấy Android SDK tại $SDK"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
-      - name: Đóng gói www/index.html với Capacitor 6
+          # Tìm sdkmanager để chấp nhận license và đảm bảo có platform 34
+          SDKM=$(command -v sdkmanager || ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
+            if [ ! -d "$SDK/platforms/android-34" ]; then
+              "$SDKM" --sdk_root="$SDK" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+            fi
+          fi
+          echo "Android SDK sẵn sàng: $SDK"
+
+      - name: 6. Cài đặt Capacitor 6 và tạo project Android
         shell: bash
         run: |
           set -euo pipefail
@@ -38,8 +67,8 @@ jobs:
           cp capacitor.config.json "$BUILD_DIR/capacitor.config.json"
 
           cd "$BUILD_DIR"
-          npm init -y
-          npm install --no-audit --no-fund \
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund --legacy-peer-deps \
             @capacitor/core@6 \
             @capacitor/cli@6 \
             @capacitor/android@6 \
@@ -50,13 +79,15 @@ jobs:
 
           npx cap add android
 
-          # Bổ sung quyền thông báo và khóa màn hình ngang vào AndroidManifest.xml
+          # Ghi rõ sdk.dir để Gradle luôn tìm thấy Android SDK
+          printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
+
+          # Bổ sung quyền Android và khóa màn hình ngang vào AndroidManifest.xml
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-          text = manifest_path.read_text(encoding="utf-8")
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          text = p.read_text(encoding="utf-8")
 
           for perm in (
               '<uses-permission android:name="android.permission.INTERNET" />',
@@ -65,27 +96,36 @@ jobs:
               if perm not in text:
                   text = text.replace("</manifest>", f"    {perm}\n</manifest>")
 
-          if 'android:screenOrientation=' not in text:
-              text = re.sub(
-                  r'(<activity\b[^>]*android:name="\.MainActivity")',
-                  r'\1\n            android:screenOrientation="sensorLandscape"',
-                  text,
-                  count=1,
-              )
+          if "android:screenOrientation=" not in text:
+              marker = 'android:name=".MainActivity"'
+              if marker in text:
+                  text = text.replace(
+                      marker,
+                      marker + '\n            android:screenOrientation="sensorLandscape"',
+                      1,
+                  )
 
-          manifest_path.write_text(text, encoding="utf-8")
+          p.write_text(text, encoding="utf-8")
+          print("Đã cập nhật AndroidManifest.xml")
           PY
 
           npx cap sync android
-          cd android
+          echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
+
+      - name: 7. Biên dịch file APK (debug)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/android"
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
+          ./gradlew assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/FPS-Hero-debug.apk"
+          ls -lh "$GITHUB_WORKSPACE/FPS-Hero-debug.apk"
 
-      - name: Tải file APK lên Artifacts
+      - name: 8. Tải file APK lên Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: FPS-Hero-APK
           path: FPS-Hero-debug.apk
+          if-no-files-found: error
           retention-days: 30
